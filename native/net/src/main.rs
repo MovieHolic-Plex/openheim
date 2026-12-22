@@ -1,5 +1,5 @@
 //! Openheim dedicated server.
-//!   openheim-server [--port N] [--world FILE] [--name NAME] [--players N] [--password-file FILE] [--content DIR] [--seed N]
+//!   openheim-server [--port N] [--world FILE] [--name NAME] [--players N] [--password-file FILE] [--content DIR] [--seed N] [--building owner|everyone]
 //!   openheim-server --ask ADDRESS     print how a running server is doing; fails when it does not answer
 use openheim_core::{content::Content, save, sim::Sim};
 use openheim_net::{PORT, TICK, host::{Config, Host}, link};
@@ -11,7 +11,7 @@ const AUTOSAVE: u64 = 60;
 fn main() -> Result<(), String> {
     let (mut port, mut world, mut seed) = (PORT, PathBuf::from("world.json"), 20261);
     let mut config = Config { name: "Openheim".into(), password: String::new(), most: 10, content_dir: PathBuf::new(), desk: None };
-    let mut content = None;
+    let (mut content, mut shared) = (None, false);
     let mut args = std::env::args().skip(1);
     while let Some(option) = args.next() {
         let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
@@ -25,6 +25,8 @@ fn main() -> Result<(), String> {
             // Not on the command line, where every user of the machine could read it.
             "--password-file" => config.password = std::fs::read_to_string(&value).map_err(|e| format!("{value}: {e}"))?.trim().to_owned(),
             "--content" => content = Some(PathBuf::from(value)),
+            // Among friends: everyone may change what the others built.
+            "--building" => shared = match value.as_str() { "everyone" => true, "owner" => false, _ => return Err("--building is owner or everyone".into()) },
             "--seed" => seed = number(&value)?,
             _ => return Err(format!("unknown option {option}")),
         }
@@ -33,7 +35,8 @@ fn main() -> Result<(), String> {
     // `admins.txt` and `bans.json` live next to the world.
     config.desk = Some(world.parent().unwrap_or(Path::new("")).to_owned());
     let rules = Arc::new(Content::load(&config.content_dir)?);
-    let sim = save::load(&world, rules.clone())?.unwrap_or_else(|| Sim::new(seed, rules));
+    let mut sim = save::load(&world, rules.clone())?.unwrap_or_else(|| Sim::new(seed, rules));
+    sim.shared = shared;
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?;
     let mut host = Host::open(sim, listener, config)?;
     println!("listening on {}, content {:016x}, world {}", host.address(), host.content(), world.display());

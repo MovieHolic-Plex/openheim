@@ -137,3 +137,52 @@ fn a_dedicated_server_has_no_player_of_its_own() {
     run(&mut s, &[(id, Input::default())], 5.0);
     assert!(s.others[0].events.iter().any(|e| matches!(e, Event::Hurt(_))) && s.player.hp == 45.0);
 }
+
+#[test]
+fn a_house_belongs_to_whoever_built_it() {
+    let (mut s, ann) = pair();
+    s.vacant = true;
+    s.join("bob-key", "Bob");
+    let c = s.content.clone();
+    let at = s.others[0].player.pos;
+    for seat in [1, 2] { s.seated(seat, |s| { s.player.pos = at; for (item, n) in [("hammer", 1), ("wood", 200), ("stone", 50), ("resin", 20), ("fibre", 20)] { s.bag.add(&c, item, n); } }); }
+    // Look straight down at a spot and act there.
+    fn work(s: &mut Sim, seat: usize, kind: &str, x: f32, input: Input) -> Vec<Event> {
+        s.others[seat - 1].events.clear();
+        s.seated(seat, |s| { s.build.kind = kind.into(); let at = s.player.pos + Vec3::new(x, 3.0, 0.0); s.act(Input { aim: Some((at, Vec3::NEG_Y)), ..input }, DT); });
+        s.others[seat - 1].events.clone()
+    }
+    let (place, dismantle, no) = (Input { place: true, ..Input::default() }, Input { dismantle: true, ..Input::default() }, Event::Refused(Refusal::NotYours));
+    work(&mut s, 1, "bench", 2.0, place);
+    work(&mut s, 1, "chest", -2.0, place);
+    assert_eq!(s.building.list.iter().map(|p| p.owner.as_str()).collect::<Vec<_>>(), ["ann-key"; 2], "{:?}", s.others[0].build);
+
+    let chest = s.building.list[1].pos;
+    let open = |s: &mut Sim, seat: usize| { s.others[seat - 1].player.pos = chest + Vec3::Z; s.seated(seat, |s| { s.player.yaw = std::f32::consts::PI; s.act(Input { interact: true, ..Input::default() }, DT); }); let r = s.others[seat - 1].chest.take().is_some(); s.others[seat - 1].player.pos = at; r };
+    assert!(work(&mut s, 2, "floor", 2.0, dismantle).contains(&no));
+    assert!(work(&mut s, 2, "floor", 0.0, place).contains(&no));
+    assert!(!open(&mut s, 2) && open(&mut s, 1));
+    // Not with a tree either, unless it is her own.
+    let tree = |s: &mut Sim, by: &str| { let n = s.building.list.len(); for _ in 0..8 { s.fell(chest - Vec3::Z * 3.0, 0.0, by); } for _ in 0..600 { s.advance(DT); } s.building.list.len() < n };
+    assert!(!tree(&mut s, "bob-key"));
+
+    // Kept over a restart, and Bob may once she trusts him.
+    let file = std::env::temp_dir().join(format!("openheim-owner-{}.json", std::process::id()));
+    s.trust.insert("ann-key".into(), vec![("bob-key".into(), "Bob".into())]);
+    s.leave(ann);
+    save::store(&s, &file).unwrap();
+    let mut s = save::load(&file, content()).unwrap().unwrap();
+    s.vacant = true;
+    s.join("bob-key", "Bob");
+    s.join("eve-key", "Eve");
+    assert_eq!(s.name_of("ann-key"), Some("Ann"));
+    assert!(s.may_change("ann-key", "bob-key") && !s.may_change("ann-key", "eve-key"));
+    s.others[0].player.pos = at;
+    assert!(open(&mut s, 1));
+    assert!(tree(&mut s, "ann-key"));
+    s.others[0].player.pos = at;
+    s.drops.clear();
+    assert!(work(&mut s, 1, "floor", 2.0, dismantle).iter().all(|e| *e != no));
+    assert!(s.building.list.is_empty(), "{:?}", s.building.list);
+    let _ = std::fs::remove_file(&file);
+}

@@ -35,6 +35,10 @@ impl Chat {
             Word::Banned(n) => if ko { format!("{n} 님을 차단했습니다") } else { format!("{n} was banned") },
             Word::Unbanned(n) => if ko { format!("{n} 님의 차단을 풀었습니다") } else { format!("{n} may come back") },
             Word::Bans(names) => format!("{}: {}", say("차단된 사람", "Banned"), list(names)),
+            Word::Trusted(names) => format!("{}: {}", say("내가 지은 것을 고칠 수 있는 사람", "May change what you built"), list(names)),
+            Word::TrustedBy(n) => if ko { format!("이제 {n} 님이 지은 것을 고칠 수 있습니다") } else { format!("You may now change what {n} built") },
+            Word::Builder(Some(n)) => if ko { format!("{n} 님이 지었습니다") } else { format!("Built by {n}") },
+            Word::Builder(None) => say("가까이에 주인이 있는 것이 없습니다", "Nothing here belongs to anyone"),
             Word::Nobody(n) => if ko { format!("'{n}'(이)라는 사람이 없습니다") } else { format!("There is nobody called '{n}'") },
             Word::NotAdmin => say("그럴 권한이 없습니다", "You may not do that"),
             Word::Unknown => say("모르는 명령입니다. /help를 보세요", "Unknown command. Try /help"),
@@ -48,7 +52,7 @@ impl Chat {
         self.open = false;
         let ko = lang == 0;
         if text == "/help" {
-            for l in if ko { ["/list 함께 있는 사람 · /mute 이름 안 듣기, 다시 치면 풀기", "관리자: /kick 이름 · /ban 이름 · /unban 이름 · /bans", "이름 대신 /list에 나온 #번호도 됩니다"] } else { ["/list who is here · /mute NAME stop or resume hearing someone", "Admins: /kick NAME · /ban NAME · /unban NAME · /bans", "Instead of a name, the #number from /list works too"] } { self.note(l.into()); }
+            for l in if ko { ["/list 함께 있는 사람 · /mute 이름 안 듣기, 다시 치면 풀기", "/trust 이름 내가 지은 것을 고치게 허락 · /untrust 이름 · /who 누가 지었나", "관리자: /kick 이름 · /ban 이름 · /unban 이름 · /bans", "이름 대신 /list에 나온 #번호도 됩니다"] } else { ["/list who is here · /mute NAME stop or resume hearing someone", "/trust NAME may change what you built · /untrust NAME · /who built this", "Admins: /kick NAME · /ban NAME · /unban NAME · /bans", "Instead of a name, the #number from /list works too"] } { self.note(l.into()); }
         } else if let Some(name) = text.strip_prefix("/mute").filter(|n| n.is_empty() || n.starts_with(' ')).map(str::trim) {
             let key = name.to_lowercase();
             if name.is_empty() { let mut all: Vec<_> = self.muted.iter().cloned().collect(); all.sort(); self.note(format!("{}: {}", if ko { "안 듣는 사람" } else { "Muted" }, if all.is_empty() { "-".into() } else { all.join(", ") })); }

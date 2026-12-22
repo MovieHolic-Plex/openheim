@@ -17,6 +17,8 @@ pub struct Piece {
     pub open: bool,
     /// Chests only.
     pub store: Option<Inventory>,
+    /// Key of the player who built it; empty when it is everyone's. In a mirror, the number the server uses for them.
+    pub owner: String,
     lo: Vec3, hi: Vec3,
 }
 impl Piece {
@@ -41,7 +43,7 @@ impl Building {
     fn make(&self, c: &Content, kind: &str, pos: Vec3, yaw: f32) -> Piece {
         let d = &c.pieces[kind];
         let store = (d.action.as_deref() == Some("chest")).then(|| Inventory { slots: vec![None; CHEST_SLOTS] });
-        let mut p = Piece { id: self.next, kind: kind.into(), pos, yaw, hp: d.hp, support: 0.0, open: false, store, lo: Vec3::INFINITY, hi: Vec3::NEG_INFINITY };
+        let mut p = Piece { id: self.next, kind: kind.into(), pos, yaw, hp: d.hp, support: 0.0, open: false, store, owner: String::new(), lo: Vec3::INFINITY, hi: Vec3::NEG_INFINITY };
         for [x, y, z, w, h, d] in &d.boxes { for sx in [-0.5, 0.5] { for sz in [-0.5, 0.5] { for sy in [-0.5, 0.5] {
             let q = p.world(Vec3::new(x + w * sx, y + h * sy, z + d * sz));
             p.lo = p.lo.min(q); p.hi = p.hi.max(q);
