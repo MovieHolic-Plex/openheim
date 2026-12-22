@@ -11,6 +11,8 @@ fn gather(dir: &Path) -> Result<Files, String> {
     fn walk(root: &Path, dir: &Path, out: &mut Files) -> std::io::Result<()> {
         for e in fs::read_dir(dir)? {
             let path = e?.path();
+            // Whatever tools leave behind is not content.
+            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
             if path.is_dir() { walk(root, &path, out)?; }
             else if path.extension().is_some_and(|x| x == "json") {
                 let name = path.strip_prefix(root).expect("below the root").iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/");

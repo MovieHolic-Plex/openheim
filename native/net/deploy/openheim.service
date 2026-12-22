@@ -11,7 +11,7 @@ TimeoutStopSec=20
 NoNewPrivileges=yes
 # No sockets to system services, no signals to other programs.
 RestrictAddressFamilies=AF_INET AF_INET6
-SystemCallFilter=@system-service
+SystemCallFilter=@system-service @sandbox
 SystemCallFilter=~kill tkill pidfd_send_signal
 SystemCallErrorNumber=EPERM
 # Other things live on this machine.

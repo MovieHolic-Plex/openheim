@@ -12,7 +12,7 @@ exec 9>.lock
 flock -n 9 || exit 0
 
 # The ETag changes with every upload; asking for it costs nothing.
-tag=$(curl -fsSIL --max-time 20 "$url" | tr -d '\r' | awk 'tolower($1) == "etag:" { t = $2 } END { print t }')
+tag=$( (curl -fsSIL --max-time 20 "$url" 2>/dev/null || true) | tr -d '\r' | awk 'tolower($1) == "etag:" { t = $2 } END { print t }')
 [ -n "$tag" ] || { echo "no build to be found"; exit 0; }
 [ "$tag" != "$(cat seen 2>/dev/null || true)" ] || exit 0
 
@@ -49,7 +49,8 @@ if [ -n "$old" ] && [ "$code" = "$running" ] && systemctl --user -q is-active op
 else
   systemctl --user stop openheim || true
   backup=
-  if [ -f world/world.json ]; then backup=backups/$(date -u +%Y%m%d-%H%M%S)-${commit:0:8}.json; cp world/world.json "$backup"; fi
+  # Never follow a link the caged server might have left here.
+  if [ -f world/world.json ] && [ ! -L world/world.json ]; then backup=backups/$(date -u +%Y%m%d-%H%M%S)-${commit:0:8}.json; cp world/world.json "$backup"; fi
   point content "versions/$commit/content"
   point current "versions/$commit"
   systemctl --user start openheim || true
@@ -58,7 +59,7 @@ else
   elif [ -n "$old" ]; then
     echo "$commit does not answer; going back to $old"
     systemctl --user stop openheim || true
-    [ -z "$backup" ] || cp "$backup" world/world.json
+    [ -z "$backup" ] || cp --remove-destination "$backup" world/world.json
     point content "$old/content"
     point current "$old"
     systemctl --user start openheim

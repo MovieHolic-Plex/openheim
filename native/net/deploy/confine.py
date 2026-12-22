@@ -11,6 +11,8 @@ CREATE, ADD, RESTRICT = 444, 445, 446
 PATH, NET = 1, 2
 EXECUTE, READ_FILE, READ_DIR = 1, 4, 8
 EVERYTHING = (1 << 15) - 1
+# Write, read, list, remove, make folders and plain files, rename, truncate. No links, sockets or devices.
+KEEP_FILES = sum(1 << n for n in (1, 2, 3, 4, 5, 7, 8, 13, 14))
 BIND, CONNECT = 1, 2
 NO_NEW_PRIVS = 38
 
@@ -40,7 +42,7 @@ def allow(path, access):
 for library in ("/usr/lib", "/usr/lib64", "/etc/ld.so.cache"):
     allow(library, EXECUTE | READ_FILE | READ_DIR)
 allow(readable, EXECUTE | READ_FILE | READ_DIR)
-allow(writable, EVERYTHING & ~EXECUTE)
+allow(writable, KEEP_FILES)
 call(ADD, rules, NET, struct.pack("QQ", BIND, port), 0)
 if libc.prctl(NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
     sys.exit("confine: no_new_privs")
