@@ -1,4 +1,5 @@
-# Every merge to main becomes a download anyone can play: the "latest-build" release.
+# Every merge to main becomes a download anyone can play, and a server build that servers fetch: the "latest-build" release.
+# Started by hand on another branch, it only builds.
 name: play
 on:
   push:
@@ -25,15 +26,23 @@ jobs:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-      - run: cargo test --locked --release -p openheim-core
+      - run: cargo test --locked --release -p openheim-core -p openheim-net
         working-directory: native
-      - run: cargo build --locked --release -p openheim
+      - run: cargo build --locked --release -p openheim -p openheim-net
         working-directory: native
       - name: Pack the game with its content folder
         run: |
           mkdir openheim
-          cp native/target/release/openheim$([ "$RUNNER_OS" = Windows ] && echo .exe) openheim/
+          exe=$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          cp native/target/release/openheim$exe native/target/release/openheim-server$exe openheim/
           cp -r native/content LICENSE native/app/assets/Pretendard-LICENSE.txt openheim/
+          if [ "$RUNNER_OS" = Linux ]; then
+            mkdir openheim-server
+            cp -r native/target/release/openheim-server native/content LICENSE openheim-server/
+            # The commit, and a fingerprint of everything that makes up the server besides content.
+            { git rev-parse HEAD; git rev-parse HEAD:native/core HEAD:native/net HEAD:native/Cargo.lock HEAD:native/Cargo.toml | sha256sum | cut -d' ' -f1; } > openheim-server/build.txt
+            tar -czf openheim-server-linux.tar.gz openheim-server
+          fi
           if [ "$RUNNER_OS" = Windows ]; then 7z a openheim-windows.zip openheim; else tar -czf openheim-${{ matrix.name }}.tar.gz openheim; fi
       - uses: actions/upload-artifact@v4
         with:
@@ -42,6 +51,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

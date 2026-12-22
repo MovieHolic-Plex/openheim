@@ -16,12 +16,19 @@ pub struct Seat {
     pub vacant: bool,
     /// Lying in bed, waiting for everyone else.
     pub asleep: bool,
-    pub(crate) on_piece: bool,
     /// What happened to this player alone. Events of the world are in `Sim::events`.
     pub events: Vec<Event>,
 }
 
 impl Event {
+    /// Where it happened, for things in the world.
+    pub fn place(&self) -> Option<Vec3> {
+        match self {
+            Event::Chop { at } | Event::Gathered { at } | Event::Built { at } | Event::Dismantled { at } | Event::Collapsed { at, .. } | Event::HitCreature { at, .. } | Event::Killed { at, .. } | Event::Bell { at } | Event::Stomp { at } => Some(*at),
+            Event::TreeLanded { from, to } => Some((*from + *to) / 2.0),
+            _ => None,
+        }
+    }
     /// Concerns only the player who caused it, not everyone nearby.
     pub fn personal(&self) -> bool {
         matches!(self, Event::WrongTool { .. } | Event::Hurt(_) | Event::Picked { .. } | Event::Gathered { .. } | Event::Crafted { .. } | Event::Ate | Event::Full | Event::NoRoom | Event::Refused(_) | Event::OpenChest | Event::OpenCraft
@@ -40,7 +47,7 @@ impl Sim {
     fn swap(&mut self, seat: usize) {
         let s = &mut self.others[seat - 1];
         macro_rules! swap { ($($f:ident),*) => { $(std::mem::swap(&mut self.$f, &mut s.$f);)* } }
-        swap!(id, key, name, player, bag, selected, build, chest, spawn, glide_held, vacant, asleep, on_piece);
+        swap!(id, key, name, player, bag, selected, build, chest, spawn, glide_held, vacant, asleep);
     }
     /// Run rules with another player in the place of `self.player`. Their personal events go to their own list.
     pub fn seated<T>(&mut self, seat: usize, run: impl FnOnce(&mut Self) -> T) -> T {
@@ -59,7 +66,14 @@ impl Sim {
         if let Some(s) = self.others.iter().find(|s| s.key == key) { return s.id; }
         self.next_seat += 1;
         let id = self.next_seat;
-        let mut seat = match self.absent.iter().position(|s| s.key == key) { Some(i) => self.absent.swap_remove(i), None => self.fresh_seat(key) };
+        let mut seat = match self.absent.iter().position(|s| s.key == key) { Some(i) => self.absent.swap_remove(i), None => {
+            // Newcomers do not land on top of each other.
+            let (mut s, a) = (self.fresh_seat(key), id as f32 * 2.4);
+            s.player.pos += Vec3::new(a.sin(), 0.0, a.cos()) * 1.6;
+            s.player.pos.y = self.ground(s.player.pos);
+            s
+        } };
+        self.events.push(Event::Arrived(name.to_owned()));
         (seat.id, seat.name) = (id, name.to_owned());
         self.others.push(seat);
         id
@@ -71,23 +85,29 @@ impl Sim {
         (s.chest, s.asleep, s.glide_held, s.build.ghost, s.build.target) = (None, false, false, None, None);
         s.player.vel = Vec3::ZERO;
         s.events.clear();
-        self.absent.push(s);
+        self.events.push(Event::Left(s.name.clone()));
+        // Whoever only looked in leaves nothing behind to remember.
+        if s.spawn.is_some() || s.bag.slots.iter().any(Option::is_some) { self.absent.push(s); }
         self.try_sleep();
     }
-    pub(crate) fn fresh_seat(&self, key: &str) -> Seat {
+    pub fn fresh_seat(&self, key: &str) -> Seat {
         let pos = Vec3::new(0.0, self.ground(Vec3::ZERO), 0.0);
-        Seat { id: 0, key: key.to_owned(), name: String::new(), player: Player::new(pos), bag: Inventory::default(), selected: 0, build: BuildMode::default(), chest: None, spawn: None, glide_held: false, vacant: false, asleep: false, on_piece: false, events: vec![] }
+        Seat { id: 0, key: key.to_owned(), name: String::new(), player: Player::new(pos), bag: Inventory::default(), selected: 0, build: BuildMode::default(), chest: None, spawn: None, glide_held: false, vacant: false, asleep: false, events: vec![] }
     }
 
     /// Advance the world. Players without an entry in `inputs` stand still.
     pub fn step_all(&mut self, inputs: &[(u32, Input)], dt: f32) {
-        self.time += dt;
-        self.regrow_props();
         for seat in self.present() {
             let id = if seat == 0 { self.id } else { self.others[seat - 1].id };
             let input = inputs.iter().find(|(i, _)| *i == id).map_or_else(Input::default, |(_, input)| *input);
             self.seated(seat, |s| s.act(input, dt));
         }
+        self.advance(dt);
+    }
+    /// Everything that moves by itself. Players take their turns with `act`.
+    pub fn advance(&mut self, dt: f32) {
+        self.time += dt;
+        self.regrow_props();
         self.try_sleep();
         if !self.present().is_empty() { self.update_creatures(dt); }
         self.fly_arrows(dt);

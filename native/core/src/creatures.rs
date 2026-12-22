@@ -2,7 +2,7 @@
 use crate::{math::angle_diff, sim::{Event, RADIUS, Sim, forward}};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -30,13 +30,13 @@ pub struct CreatureDef {
     #[serde(default)] pub drops: IndexMap<String, [u32; 2]>, pub spawn: Option<Spawn>, #[serde(default)] pub attacks: Vec<Attack>, pub light: Option<Vec3>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mood { #[default] Idle, Flee, Chase }
 
-/// The public fields are what drawing and sound read.
-#[derive(Clone, Debug, Default)]
+/// What drawing and sound read; the skipped fields matter only to whoever runs the world.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Creature {
-    pub id: u32, pub kind: String, pub pos: Vec3, pub yaw: f32, pub hp: f32, pub vel: Vec2, pub mood: Mood,
+    pub id: u32, pub kind: String, pub pos: Vec3, pub yaw: f32, pub hp: f32, #[serde(skip)] pub vel: Vec2, pub mood: Mood,
     /// Smoothed speed 0..1 and distance-driven walk phase in radians.
     pub pace: f32, pub gait: f32,
     /// Current attack (index into the definition), its wind-up 0..1 and its strike 0..1.
@@ -46,15 +46,15 @@ pub struct Creature {
     /// Random 0..10, to keep animations out of step.
     pub seed: f32,
     /// Id of the player it is after.
-    pub target: u32,
+    #[serde(skip)] pub target: u32,
     /// What the AI remembers: seconds left in this mood, seconds into the attack, rest before the next one.
-    pub mood_left: f32, pub attack_t: f32, pub rest: f32,
+    #[serde(skip)] pub mood_left: f32, #[serde(skip)] pub attack_t: f32, #[serde(skip)] pub rest: f32,
     /// Where it wanders, and whether it walks or grazes.
-    pub heading: f32, pub walking: bool,
+    #[serde(skip)] pub heading: f32, #[serde(skip)] pub walking: bool,
     /// The current attack has landed, its stomp has sounded.
-    pub landed: bool, pub stomped: bool,
+    #[serde(skip)] pub landed: bool, #[serde(skip)] pub stomped: bool,
     /// Seconds until each attack may be used again.
-    pub cooldowns: Vec<f32>,
+    #[serde(skip)] pub cooldowns: Vec<f32>,
 }
 impl Creature {
     pub fn alive(&self) -> bool { self.dying == 0.0 }
@@ -63,10 +63,10 @@ impl Creature {
     pub fn stagger(&mut self, seconds: f32) { self.stun = seconds; self.attack = None; (self.wind, self.strike, self.stomped) = (0.0, 0.0, false); }
 }
 /// A shock wave rolling outward from the boss; jump over it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ring { pub pos: Vec3, pub r: f32, pub damage: f32, /// Players it has already passed.
     pub hit: Vec<u32> }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arrow { pub pos: Vec3, pub vel: Vec3, pub damage: f32, pub stuck: bool, pub life: f32 }
 
 const MOST: usize = 14;
@@ -74,6 +74,8 @@ const MOST_OF_A_KIND: usize = 5;
 /// Creatures this far away are forgotten.
 const FAR: f32 = 95.0;
 const SPAWN_EVERY: f32 = 1.6;
+/// Metres per second at which a shock wave spreads.
+pub const RING_SPEED: f32 = 11.0;
 
 fn ease(rate: f32, dt: f32) -> f32 { (rate * dt).min(1.0) }
 fn turn(yaw: &mut f32, to: f32, k: f32) { *yaw += angle_diff(*yaw, to) * k.min(1.0); }
@@ -279,7 +281,7 @@ impl Sim {
     }
 
     fn roll_rings(&mut self, dt: f32) {
-        for r in &mut self.rings { r.r += dt * 11.0; }
+        for r in &mut self.rings { r.r += dt * RING_SPEED; }
         for seat in self.present() { self.seated(seat, |s| {
             let me = s.player.pos;
             if me.y - s.ground(me) >= 0.55 { return; }

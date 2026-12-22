@@ -1,0 +1,7 @@
+[Unit]
+Description=Fetch the newest Openheim server
+
+[Service]
+Type=oneshot
+ExecStart=%h/openheim/update.sh
+TimeoutStartSec=600

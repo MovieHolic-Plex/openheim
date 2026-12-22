@@ -13,7 +13,7 @@ const SHADOW_RANGE: f32 = 62.0;
 const MAX_LIGHTS: usize = 12;
 const MAX_JOINTS: usize = 768;
 const MAX_BODIES: usize = 32;
-const MAX_CLOTH: usize = 8192;
+const MAX_CLOTH: usize = 32768;
 const ICON: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 #[repr(C)]

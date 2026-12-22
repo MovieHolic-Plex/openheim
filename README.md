@@ -27,7 +27,14 @@ Windows, Linux, macOS. 압축을 풀고 `openheim`을 실행하면 됩니다. ma
 - 막기, 받아치기, 구르기, 활, 생물 3종과 보스 늙은 종지기, 활공하는 날개천
 - 자동 저장, 코드로 합성한 소리와 음악, 한국어와 영어
 
-아직 없는 것 / Not yet: **멀티플레이**(작업 중), 지도, 배, 농사.
+- 멀티플레이: 최대 10명이 한 세계에서. 서버의 콘텐츠를 자동으로 받으므로 고친 서버에도 바로 들어갑니다
+
+아직 없는 것 / Not yet: 지도, 배, 농사, 채팅.
+
+## 함께 하기 / Play together
+
+첫 화면에서 이름과 서버 주소를 넣고 들어갑니다. 받은 폴더의 `openheim-server`를 실행하면 누구나 서버를 열 수 있습니다: [서버 운영](native/net/deploy/README.md).
+Enter a name and a server address on the first screen. Anyone can host with the `openheim-server` that comes with the game.
 
 ## 조작 / Controls
 

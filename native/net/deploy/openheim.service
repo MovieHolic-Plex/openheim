@@ -1,0 +1,31 @@
+[Unit]
+Description=Openheim game server
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/openheim/current/openheim-server --port 27700 --world %h/openheim/world/world.json --content %h/openheim/content --name Openheim --players 10
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+# It runs code that strangers proposed: it may write its world and see nothing else of the home directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/openheim
+BindPaths=%h/openheim/world
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+# Other things live on this machine.
+MemoryMax=1G
+CPUQuota=150%
+TasksMax=400
+Nice=5
+
+[Install]
+WantedBy=default.target

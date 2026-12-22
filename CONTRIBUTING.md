@@ -15,6 +15,7 @@ Anything in the game is fair game for a PR. AI-assisted work is welcome.
 | 나무, 바위, 채집물과 출현 확률 | `content/props.json`, `content/spawns.json` |
 | 모델 | `content/models/`, `content/bodies/` (그림 규칙은 [ART.md](native/ART.md)) |
 | 게임 규칙 | `core/src/` (창과 GPU를 모릅니다) |
+| 멀티플레이와 서버 | `net/src/` |
 | 화면, 메뉴, 소리 | `app/src/` |
 
 `content` 파일은 게임을 켠 채 저장하면 바로 반영됩니다. 잘못된 파일은 이유와 함께 거절되고 이전 상태가 유지됩니다.
@@ -26,6 +27,11 @@ Anything in the game is fair game for a PR. AI-assisted work is welcome.
 ```json
 "skewer": {"name":["버섯 꼬치","Mooncap skewer"],"stack":20,"recipe":{"mooncap":2,"wood":1},"station":"hearth","food":{"hp":24,"stamina":26,"heal":2,"time":600}}
 ```
+
+## 머지되면 / After a merge
+
+`content`만 고친 PR은 서버에 끊김 없이 반영되고, 코드를 고친 PR은 서버가 몇 초 재시작하며 플레이어는 자동으로 다시 이어집니다.
+네트워크 메시지의 모양이 바뀌면 `cargo test`가 `PROTOCOL`을 올리라고 알려 줍니다. 그때는 플레이어가 새 버전을 받아야 하므로 꼭 필요할 때만 바꿉니다.
 
 ## 규칙 / Rules
 

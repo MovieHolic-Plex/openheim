@@ -74,6 +74,15 @@ impl Building {
         self.list.last_mut().expect("just pushed")
     }
 
+    /// Adds or replaces a piece exactly as a server describes it.
+    pub fn put(&mut self, c: &Content, id: u32, kind: &str, pos: Vec3, yaw: f32) -> Option<&mut Piece> {
+        if !c.pieces.contains_key(kind) { return None; }
+        let p = Piece { id, ..self.make(c, kind, pos, yaw) };
+        let i = self.list.iter().position(|q| q.id == id).unwrap_or_else(|| { self.list.push(p.clone()); self.list.len() - 1 });
+        self.list[i] = p;
+        Some(&mut self.list[i])
+    }
+
     /// Removes a piece and everything that no longer stands without it. The removed piece comes first.
     pub fn remove(&mut self, c: &Content, ground: Ground, id: u32) -> Vec<Piece> {
         let Some(i) = self.list.iter().position(|p| p.id == id) else { return vec![] };
