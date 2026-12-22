@@ -1,10 +1,11 @@
 //! Runs a world that others play in.
-use crate::{Built, Change, FROM_CLIENT, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, World, clean_name, files, greet, greeting, pack, receive};
+use crate::{Built, Change, FROM_CLIENT, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, Word, World, clean_name, clean_text, desk::{Desk, Person, mark}, files, greet, greeting, pack, receive};
 use glam::Vec3;
 use openheim_core::{building::Piece, content::{Content, stamp}, inventory::HOTBAR, sim::{Drop, Event, Input, Sim}, terrain::PropId};
 use std::{collections::{HashMap, HashSet, VecDeque}, io::Write, net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, SyncSender, TryRecvError, sync_channel}}, time::{Duration, Instant, SystemTime}};
 
-pub struct Config { pub name: String, pub password: String, pub most: u32, pub content_dir: PathBuf }
+pub struct Config { pub name: String, pub password: String, pub most: u32, pub content_dir: PathBuf, /// Folder of `admins.txt` and `bans.json`.
+    pub desk: Option<PathBuf> }
 
 /// Open sockets altogether and from one address, playing or not.
 const SOCKETS: usize = 96;
@@ -14,17 +15,24 @@ const CATCH_UP: f32 = 0.6;
 /// Metres within which players see creatures, and hear what happens.
 const SEEN: f32 = 110.0;
 const HEARD: f32 = 70.0;
+/// Lines a player may say in one breath, and seconds until they may say one more.
+const BREATH: f32 = 5.0;
+const PAUSE: f32 = 1.5;
 
 /// A player who passed the door.
 struct Guest { key: String, name: String, content: u64, inbox: Receiver<ToServer>, outbox: SyncSender<Arc<Vec<u8>>>, socket: TcpStream }
-struct Conn { id: u32, guest: Guest, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, drops: Vec<Drop>, gone: bool }
+struct Conn { id: u32, guest: Guest, who: Person, breath: f32, hushed: bool, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, drops: Vec<Drop>, gone: bool }
+impl Conn {
+    fn tell(&mut self, letter: &Arc<Vec<u8>>) { self.gone |= self.guest.outbox.try_send(letter.clone()).is_err(); }
+}
+fn word(w: Word) -> Arc<Vec<u8>> { Arc::new(pack(&ToClient::Word(w))) }
 
 pub struct Host {
     pub sim: Sim,
     conns: Vec<Conn>, door: Receiver<Guest>, info: Arc<Mutex<Info>>, address: SocketAddr,
     dir: PathBuf, stamp: Option<SystemTime>, looked: Instant, content: u64, packed: Arc<Vec<u8>>,
     /// What everyone was told about buildings and missing props.
-    pieces: HashMap<u32, Built>, gone: HashSet<PropId>, tick: u32, closed: Arc<AtomicBool>,
+    pieces: HashMap<u32, Built>, gone: HashSet<PropId>, tick: u32, closed: Arc<AtomicBool>, desk: Desk,
 }
 
 /// Counts sockets, and forgets each one when it closes.
@@ -68,7 +76,11 @@ fn receive_guest(mut socket: TcpStream, door: &SyncSender<Guest>, info: &Mutex<I
     let (forward, inbox) = sync_channel(256);
     let mut writer = socket.try_clone()?;
     std::thread::spawn(move || {
-        for l in letters { if writer.write_all(&l).is_err() { break; } }
+        if letters.into_iter().all(|l| writer.write_all(&l).is_ok()) {
+            // The last words get lost when a socket closes on somebody who is still talking.
+            let _ = writer.shutdown(Shutdown::Write);
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let _ = writer.shutdown(Shutdown::Both);
     });
     if door.send(Guest { key, name: clean_name(&name), content, inbox, outbox, socket: socket.try_clone()? }).is_err() { return Ok(()); }
@@ -91,6 +103,7 @@ fn told(p: &Piece) -> Built { Built { id: p.id, kind: p.kind.clone(), pos: p.pos
 impl Host {
     pub fn open(mut sim: Sim, listener: TcpListener, config: Config) -> Result<Self, String> {
         sim.vacant = true;
+        let desk = Desk::open(config.desk)?;
         let (content, packed) = files::pack(&config.content_dir)?;
         let info = Arc::new(Mutex::new(Info { name: config.name, players: 0, most: config.most, locked: !config.password.is_empty() }));
         let (door_in, door) = sync_channel(16);
@@ -107,7 +120,7 @@ impl Host {
             let _ = std::thread::Builder::new().spawn(move || { let _ticket = ticket; let _ = receive_guest(socket, &door, &info, &password); });
         });
         let (pieces, gone) = (sim.building.list.iter().map(|p| (p.id, told(p))).collect(), sim.gone.clone());
-        Ok(Self { sim, conns: vec![], door, info, address, stamp: stamp(&config.content_dir), dir: config.content_dir, looked: Instant::now(), content, packed: Arc::new(pack(&ToClient::Content(packed))), pieces, gone, tick: 0, closed })
+        Ok(Self { sim, conns: vec![], door, info, address, stamp: stamp(&config.content_dir), dir: config.content_dir, looked: Instant::now(), content, packed: Arc::new(pack(&ToClient::Content(packed))), pieces, gone, tick: 0, closed, desk })
     }
     pub fn address(&self) -> SocketAddr { self.address }
     pub fn players(&self) -> usize { self.conns.len() }
@@ -117,21 +130,72 @@ impl Host {
         // The same player again: their old connection is dead, even if nobody noticed yet.
         for c in self.conns.iter_mut().filter(|c| c.guest.key == guest.key) { c.gone = true; }
         self.dismiss();
+        let Ok(from) = guest.socket.peer_addr() else { return };
+        let mut who = Person { name: guest.name.clone(), mark: mark(&guest.key), address: from.ip() };
+        if let Some(no) = self.desk.refuses(&who) { println!("{} was turned away: {no:?}", who.name); let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::Refused(no)))); return; }
+        // Nobody passes for somebody else who is here.
+        let taken = |name: &str| self.conns.iter().any(|c| c.who.name.to_lowercase() == name.to_lowercase());
+        if taken(&who.name) { who.name = (2..).map(|n| format!("{} {n}", guest.name)).find(|n| !taken(n)).expect("there are enough numbers"); }
         if self.conns.len() as u32 >= self.info.lock().unwrap().most { let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::Refused(No::Full)))); return; }
-        let id = self.sim.join(&guest.key, &guest.name);
-        let world = World { you: id, seed: self.sim.seed, pieces: self.pieces.values().cloned().collect(), gone: self.gone.iter().copied().collect() };
+        let id = self.sim.join(&guest.key, &who.name);
+        let world = World { you: id, name: who.name.clone(), seed: self.sim.seed, pieces: self.pieces.values().cloned().collect(), gone: self.gone.iter().copied().collect() };
         if guest.content != self.content { let _ = guest.outbox.try_send(self.packed.clone()); }
         let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::World(world))));
-        println!("{} joined as {id}", guest.name);
-        self.conns.push(Conn { id, guest, todo: VecDeque::new(), budget: CATCH_UP, silent: 0.0, ack: 0, bag: vec![], drops: vec![], gone: false });
+        println!("{} joined as {id}", who.name);
+        self.conns.push(Conn { id, guest, who, breath: BREATH, hushed: false, todo: VecDeque::new(), budget: CATCH_UP, silent: 0.0, ack: 0, bag: vec![], drops: vec![], gone: false });
     }
     /// Seats of closed connections are given up.
     fn dismiss(&mut self) {
         for c in self.conns.extract_if(.., |c| c.gone) {
-            println!("{} left", c.guest.name);
+            println!("{} left", c.who.name);
+            self.desk.left(c.who);
             let _ = c.guest.socket.shutdown(Shutdown::Both);
             self.sim.leave(c.id);
         }
+    }
+
+    /// Out with them. They are told why before the line is cut.
+    fn eject(&mut self, i: usize, no: No) {
+        let c = self.conns.remove(i);
+        let _ = c.guest.outbox.try_send(Arc::new(pack(&ToClient::Refused(no))));
+        self.sim.leave(c.id);
+        self.desk.left(c.who);
+    }
+    fn everyone(&mut self, w: Word) { let w = word(w); for c in &mut self.conns { c.tell(&w); } }
+    /// Player number `id` said something.
+    fn hear(&mut self, id: u32, text: &str) {
+        let Some(i) = self.conns.iter().position(|c| c.id == id) else { return };
+        let c = &mut self.conns[i];
+        if c.breath < 1.0 { if !std::mem::replace(&mut c.hushed, true) { c.tell(&word(Word::TooFast)); } return; }
+        (c.breath, c.hushed) = (c.breath - 1.0, false);
+        let text = clean_text(text);
+        if text.is_empty() { return; }
+        let who = c.who.clone();
+        let Some(command) = text.strip_prefix('/') else { return self.everyone(Word::Said { id, name: who.name, text }) };
+        let (verb, whom) = command.split_once(' ').map_or((command, ""), |(v, w)| (v, w.trim()));
+        let answer = match verb {
+            "list" => Some(Word::Here(self.conns.iter().map(|c| (c.id, c.who.name.clone())).collect())),
+            "id" => Some(Word::Mark(who.mark)),
+            "kick" | "ban" | "unban" | "bans" if !self.desk.is_admin(&who.mark) => Some(Word::NotAdmin),
+            "bans" => Some(Word::Bans(self.desk.banned())),
+            "unban" if self.desk.unban(whom) => { println!("{} let {whom} back in", who.name); Some(Word::Unbanned(whom.to_owned())) }
+            "kick" | "ban" => self.throw_out(&who, whom, verb == "ban"),
+            "unban" => Some(Word::Nobody(whom.to_owned())),
+            _ => Some(Word::Unknown),
+        };
+        if let Some(a) = answer { self.conns[i].tell(&word(a)); }
+    }
+    /// `whom` is a name, or # and a number. Returns what to tell the admin when nothing came of it.
+    fn throw_out(&mut self, by: &Person, whom: &str, ban: bool) -> Option<Word> {
+        let number = whom.strip_prefix('#').and_then(|n| n.parse::<u32>().ok());
+        let here = self.conns.iter().position(|c| number.map_or_else(|| c.who.name.to_lowercase() == whom.to_lowercase(), |n| c.id == n));
+        let Some(target) = here.map(|i| self.conns[i].who.clone()).or_else(|| self.desk.who_left(whom).filter(|_| ban)) else { return Some(Word::Nobody(whom.to_owned())) };
+        if self.desk.is_admin(&target.mark) { return Some(Word::NotAdmin); }
+        println!("{} {} {}", by.name, if ban { "banned" } else { "kicked" }, target.name);
+        if ban { self.desk.ban(&target); } else { self.desk.kick(target.clone()); }
+        if let Some(i) = here { self.eject(i, if ban { No::Banned } else { No::Kicked }); }
+        self.everyone(if ban { Word::Banned(target.name) } else { Word::Kicked(target.name) });
+        None
     }
 
     /// Edited content reaches everyone without a break. Broken content is reported and the old one stays.
@@ -158,9 +222,12 @@ impl Host {
     pub fn tick(&mut self) {
         self.refresh();
         while let Ok(guest) = self.door.try_recv() { self.admit(guest); }
+        let mut said = vec![];
         for c in &mut self.conns {
+            c.breath = (c.breath + TICK / PAUSE).min(BREATH);
             loop {
                 match c.guest.inbox.try_recv() {
+                    Ok(ToServer::Say(text)) => said.push((c.id, text)),
                     Ok(m) => { c.silent = 0.0; c.todo.push_back(m); if c.todo.len() > 1000 { c.gone = true; break; } }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => { c.gone = true; break; }
@@ -168,6 +235,7 @@ impl Host {
             }
         }
         self.dismiss();
+        for (id, text) in said { self.hear(id, &text); }
         self.info.lock().unwrap().players = self.conns.len() as u32;
         // An empty world waits.
         if self.conns.is_empty() { self.sim.events.clear(); return; }
@@ -193,7 +261,7 @@ impl Host {
                         },
                         ToServer::Do(r) => s.request(&r),
                         ToServer::Build { kind, yaw } => if s.content.pieces.contains_key(&kind) && yaw.is_finite() { (s.build.kind, s.build.yaw) = (kind, yaw); },
-                        ToServer::Ask | ToServer::Join { .. } => {}
+                        ToServer::Ask | ToServer::Join { .. } | ToServer::Say(_) => {}
                     }
                 }
                 // Whoever says nothing for a while still falls and rests.

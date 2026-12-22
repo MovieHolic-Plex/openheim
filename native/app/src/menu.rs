@@ -134,6 +134,8 @@ pub fn explain(why: &Why, lang: usize) -> String {
         Why::Version(_) => say("서버가 아직 옛 버전입니다", "The server still runs an older version"),
         Why::Full => say("자리가 다 찼습니다", "The server is full"),
         Why::WrongPassword => say("비밀번호가 다릅니다", "Wrong password"),
+        Why::Kicked => say("관리자가 내보냈습니다. 5분 뒤에 다시 들어올 수 있습니다", "An admin sent you out. You can come back in five minutes"),
+        Why::Banned => say("이 서버에서 차단되었습니다", "You are banned from this server"),
         Why::Unreachable(e) => format!("{} ({e})", say("서버에 닿지 않습니다", "Cannot reach the server")),
     }
 }

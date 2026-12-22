@@ -1,6 +1,6 @@
 //! Joins a world that runs elsewhere and keeps a mirror of it.
 //! The player's own steps are predicted at once and corrected when the host answers; everyone else is shown a moment late, between two known frames.
-use crate::{Built, Change, FROM_SERVER, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, World, greet, greeting, pack, receive, with_port};
+use crate::{Built, Change, FROM_SERVER, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, Word, World, greet, greeting, pack, receive, with_port};
 use glam::Vec3;
 use openheim_core::{content::Content, creatures::{Creature, RING_SPEED}, inventory::{Inventory, SLOTS, Stack}, math::angle_diff, sim::{Drop, Event, Falling, Input, Player, Sim}};
 use std::{collections::VecDeque, io::{BufReader, Write}, net::{Shutdown, TcpStream, ToSocketAddrs}, sync::{Arc, mpsc::{Receiver, Sender, SyncSender, channel, sync_channel}}, time::{Duration, Instant}};
@@ -13,7 +13,7 @@ const JUMP: f32 = 2.5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why { Unreachable(String), /// The server speaks this protocol, not ours.
-    Version(u32), Full, WrongPassword }
+    Version(u32), Full, WrongPassword, Kicked, Banned }
 #[derive(Clone, Debug, PartialEq)]
 pub enum State { Dialing, Playing, /// The connection broke; it is tried again until it works.
     Waiting { restarting: bool }, /// Trying again would not help.
@@ -29,7 +29,10 @@ pub struct Link {
     pub address: String, pub state: State, /// Seconds between a step and the host's answer to it.
     pub ping: f32,
     key: String, name: String, password: String, /// Fingerprint of the content in use.
-    pub content: u64,
+    pub content: u64, /// What was said since somebody last looked; take it out.
+    pub words: Vec<Word>,
+    /// The name others see.
+    called: String,
     post: Receiver<Post>, out: Option<Sender<Vec<u8>>>, played: bool, restarting: bool, retry: Instant, heard: Instant,
     seq: u32, pending: VecDeque<Step>, unsent: Vec<Step>, since: f32, sent: VecDeque<(u32, Instant)>, own: Option<Own>, bag: Slots, build: (String, f32),
     /// Distance between where the player is and where they are shown, shrinking to nothing; `shown` is the part now included in `sim.player.pos`.
@@ -116,7 +119,7 @@ impl Link {
     pub fn new(address: &str, key: &str, name: &str, password: &str, content: u64) -> Self {
         let hello = ToServer::Join { key: key.into(), name: name.into(), password: password.into(), content };
         Self {
-            address: address.into(), state: State::Dialing, ping: 0.0, key: key.into(), name: name.into(), password: password.into(), content,
+            address: address.into(), state: State::Dialing, ping: 0.0, key: key.into(), name: name.into(), password: password.into(), content, words: vec![], called: name.into(),
             post: dial(address, hello), out: None, played: false, restarting: false, retry: Instant::now(), heard: Instant::now(),
             seq: 0, pending: VecDeque::new(), unsent: vec![], since: 0.0, sent: VecDeque::new(), own: None, bag: vec![], build: (String::new(), 0.0), drift: Vec3::ZERO, shown: Vec3::ZERO, placed: false,
             frames: VecDeque::new(), clock: None, falling: vec![], falling_age: 0.0, drops: vec![],
@@ -128,6 +131,8 @@ impl Link {
         self.retry = Instant::now() + Duration::from_secs(3600); // set again when this attempt ends
     }
     fn send(&mut self, m: &ToServer) { if let Some(o) = &self.out { let _ = o.send(pack(m)); } }
+    /// Say something to everyone, or give a command.
+    pub fn say(&mut self, text: &str) { if self.state == State::Playing { self.send(&ToServer::Say(text.to_owned())); } }
     fn lose(&mut self) { self.out = None; self.state = State::Waiting { restarting: self.restarting }; self.retry = Instant::now() + RETRY; }
 
     /// Take in what arrived. Call until it returns nothing; act on what it returns first.
@@ -141,13 +146,15 @@ impl Link {
                     (self.state, self.played, self.restarting, self.placed) = (State::Playing, true, false, false);
                     self.pending.clear(); self.unsent.clear(); self.sent.clear(); self.frames.clear(); self.falling.clear(); self.drops.clear();
                     (self.own, self.clock, self.drift, self.shown, self.build) = (None, None, Vec3::ZERO, Vec3::ZERO, (String::new(), 0.0));
+                    self.called.clone_from(&w.name);
                     return Some(News::World(w));
                 }
                 Post::Got(ToClient::Frame(f)) => if self.state == State::Playing { self.take(sim, *f); },
                 Post::Got(ToClient::Restarting) => self.restarting = true,
                 // Being full can pass; a wrong password cannot.
                 Post::Got(ToClient::Refused(No::Full)) if self.played => {}
-                Post::Got(ToClient::Refused(no)) => self.state = State::Refused(match no { No::Full => Why::Full, No::WrongPassword => Why::WrongPassword }),
+                Post::Got(ToClient::Refused(no)) => self.state = State::Refused(match no { No::Full => Why::Full, No::WrongPassword => Why::WrongPassword, No::Kicked => Why::Kicked, No::Banned => Why::Banned }),
+                Post::Got(ToClient::Word(w)) => self.words.push(w),
                 Post::Got(ToClient::Info(_)) => {}
                 Post::End(why) => {
                     if matches!(self.state, State::Refused(_)) { break; }
@@ -245,7 +252,7 @@ impl Link {
         let clock = if (target - clock).abs() > 0.4 { target } else { clock + (target - clock) * f64::from(1.0 - (-dt * 2.0).exp()) };
         self.clock = Some(clock);
         let content = sim.content.clone();
-        for f in self.frames.iter_mut().filter(|f| at(f) <= clock) { sim.events.extend(f.events.drain(..).filter(|e| makes_sense(&content, e) && !matches!(e, Event::Arrived(who) if *who == self.name))); }
+        for f in self.frames.iter_mut().filter(|f| at(f) <= clock) { sim.events.extend(f.events.drain(..).filter(|e| makes_sense(&content, e) && !matches!(e, Event::Arrived(who) if *who == self.called))); }
         while self.frames.get(1).is_some_and(|f| at(f) <= clock) { self.frames.pop_front(); }
         let a = &self.frames[0];
         let b = self.frames.get(1).unwrap_or(a);

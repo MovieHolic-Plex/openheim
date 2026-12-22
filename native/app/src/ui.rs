@@ -19,6 +19,7 @@ pub struct Hud {
     pub open: bool,
     /// Choosing a building piece.
     pub menu: bool,
+    pub chat: crate::chat::Chat,
     chosen: Option<String>,
     gains: Vec<(String, u32, f32)>, toast: Option<(String, f32)>, wood_seen: bool, felled: bool, hurt: f32, tired: f32,
     /// Damage numbers: where, how much, when, sideways drift.
@@ -58,14 +59,14 @@ impl Hud {
             s.visuals.widgets.hovered.weak_bg_fill = dim(LAMP, 0.22);
             s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, LAMP);
         });
-        Self { ctx, icons: HashMap::new(), lang: 0, open: false, menu: false, chosen: None, gains: vec![], toast: None, wood_seen: false, felled: false, hurt: 0.0, tired: 0.0, hits: vec![], boss_trail: 0.0 }
+        Self { ctx, icons: HashMap::new(), lang: 0, open: false, menu: false, chat: Default::default(), chosen: None, gains: vec![], toast: None, wood_seen: false, felled: false, hurt: 0.0, tired: 0.0, hits: vec![], boss_trail: 0.0 }
     }
 
     fn say(&self, ko: &str, en: &str) -> String { if self.lang == 0 { ko } else { en }.to_owned() }
 
     /// Is a panel open that needs the mouse?
-    pub fn busy(&self) -> bool { self.open || self.menu }
-    pub fn close(&mut self, sim: &mut Sim) { self.open = false; self.menu = false; sim.close_chest(); }
+    pub fn busy(&self) -> bool { self.open || self.menu || self.chat.open }
+    pub fn close(&mut self, sim: &mut Sim) { self.open = false; self.menu = false; self.chat.open = false; sim.close_chest(); }
 
     fn refusal(&self, sim: &Sim, r: &Refusal) -> String {
         match r {
@@ -96,7 +97,7 @@ impl Hud {
                 Event::LieDown => self.say("모두 누우면 아침이 온다", "Morning comes once everyone is in bed"),
                 Event::Slept => self.say("푹 잤다. 새 아침이다", "You slept well. A new morning"),
                 Event::Died => { self.hurt = 1.0; self.say("쓰러졌다가 정신을 차렸다", "You collapsed, and came to") }
-                Event::OpenChest | Event::OpenCraft => { self.open = true; self.menu = false; continue; }
+                Event::OpenChest | Event::OpenCraft => { self.open = true; self.menu = false; self.chat.open = false; continue; }
                 Event::Chop { .. } | Event::Gathered { .. } | Event::Ate | Event::Built { .. } | Event::Dismantled { .. } | Event::Killed { .. } | Event::Swung | Event::Shot | Event::Blocked { .. } | Event::Bell { .. } | Event::Stomp { .. } => continue,
                 Event::Arrived(name) => if self.lang == 0 { format!("{name} 님이 왔다") } else { format!("{name} joined") },
                 Event::Left(name) => if self.lang == 0 { format!("{name} 님이 떠났다") } else { format!("{name} left") },
@@ -135,6 +136,7 @@ impl Hud {
         let slots = HOTBAR as f32 * 56.0 - 6.0;
         for i in 0..HOTBAR { let at = Rect::from_min_size(pos2(r.center().x - slots / 2.0 + i as f32 * 56.0, r.bottom() - 68.0), Vec2::splat(50.0)); if self.slot(ui, sim, i, at, "hot").clicked() { sim.use_slot(i); } }
         if self.menu && !sim.is_building() { self.menu = false; }
+        if view.online.is_some() && !self.open && !self.menu { let lang = self.lang; self.chat.draw(ui, lang, r); }
         if self.open { self.pack(ui, sim, r); } else if self.menu { self.pieces(ui, sim, r); } else if sim.is_building() { self.build_bar(ui, sim, r); }
     }
 
@@ -151,6 +153,7 @@ impl Hud {
         let n = sim.others.len() + 1;
         let text = if self.lang == 0 { format!("{n}명 함께 · {:.0} ms", o.ping * 1000.0) } else { format!("{n} playing · {:.0} ms", o.ping * 1000.0) };
         self.text(ui, r.right_top() + vec2(-24.0, 72.0), Align2::RIGHT_CENTER, &text, 12.0, dim(PAPER, 0.7));
+        self.text(ui, r.right_top() + vec2(-24.0, 90.0), Align2::RIGHT_CENTER, &self.say("Enter 대화", "Enter to chat"), 12.0, dim(PAPER, 0.7));
         if o.lost {
             let text = if o.restarting { self.say("서버를 새로 고치는 중입니다. 곧 이어집니다", "The server is being updated. You will be back in a moment") } else { self.say("연결이 끊겼습니다. 다시 잇는 중입니다", "Connection lost. Trying again") };
             self.pill(ui, r.center() - vec2(0.0, 60.0), None, &text, 1.0);

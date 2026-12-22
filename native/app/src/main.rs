@@ -7,6 +7,7 @@
 //!   openheim --bench [VIEW]  time 600 off-screen frames at VIEW chunks of distance (default 5)
 mod audio;
 mod character;
+mod chat;
 mod creature;
 mod gpu;
 mod menu;
@@ -94,6 +95,8 @@ impl Game {
             let done = match news { News::Content(packed) => self.fetch(&packed, &mut link), News::World(world) => self.enter(&world) };
             done.map_err(Why::Unreachable)?;
         }
+        for w in link.words.drain(..) { self.hud.chat.take(w, self.sim.id, self.hud.lang); }
+        for text in self.hud.chat.out.drain(..) { link.say(&text); }
         if let State::Refused(why) = &link.state { return Err(why.clone()); }
         self.link = Some(link);
         Ok(())
@@ -119,7 +122,7 @@ impl Game {
     fn show(&mut self, sim: Sim, dir: PathBuf) -> Result<(), String> {
         self.scene = Scene::new(&mut self.gpu, &sim.content, dir, self.scene.view)?;
         self.sim = sim;
-        self.hud.open = false; self.hud.menu = false;
+        self.hud.open = false; self.hud.menu = false; self.hud.chat.clear();
         self.icons_of = 0;
         if self.audio.is_some() { self.audio = Some(audio::Audio::new()); }
         Ok(())
@@ -291,9 +294,15 @@ impl ApplicationHandler for App {
                     if key == KeyCode::Escape { if p.menu.joining.is_some() { p.game.link = None; p.menu.joining = None; } else if p.behind() != Behind::Title { p.menu_open = false; } }
                     return;
                 }
+                if p.game.hud.chat.open {
+                    p.keys.clear();
+                    if key == KeyCode::Escape { p.game.hud.chat.open = false; }
+                    return;
+                }
                 if let Some(slot) = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8].iter().position(|k| *k == key) { p.game.sim.use_slot(slot); }
                 match key {
                     KeyCode::Tab | KeyCode::KeyI => { let open = !p.game.hud.busy(); p.game.hud.close(&mut p.game.sim); p.game.hud.open = open; }
+                    KeyCode::Enter | KeyCode::NumpadEnter if p.game.online() && !p.game.hud.busy() => p.game.hud.chat.open = true,
                     KeyCode::KeyQ if p.game.sim.is_building() => { let menu = !p.game.hud.menu; p.game.hud.close(&mut p.game.sim); p.game.hud.menu = menu; }
                     KeyCode::KeyR if p.game.sim.is_building() => p.game.sim.build.yaw += PI / 8.0,
                     KeyCode::KeyX => p.dismantle = true,
@@ -571,6 +580,7 @@ impl Headless {
         let ring = Vec3::from(self.game.sim.terrain.ring.map(|v| v as f32));
         let cast = [("Haru", 0.0, 0.0, vec![("axe", 1)]), ("Mina", -1.7, 3.6, vec![("axe", 1)]), ("Joon", 0.6, 4.6, vec![("bow", 1), ("arrow", 20)]), ("Sol", 2.4, 3.4, vec![("club", 1), ("shield", 1)])];
         let key = |name: &str| format!("shots-{name}-0123456789");
+        let address_is_ours = address.is_none();
         let own;
         let address = if let Some(a) = address { a } else {
             let mut world = Sim::new(SEED, content.clone());
@@ -589,13 +599,15 @@ impl Headless {
             let ground = |p: Vec3| terrain.ground_at(f64::from(p.x), f64::from(p.z)) as f32;
             world.building.place(&content, &ground, "hearth", hearth.with_y(ground(hearth)), 0.4);
             let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-            let mut host = openheim_net::host::Host::open(world, listener, openheim_net::host::Config { name: "Shots".into(), password: String::new(), most: 10, content_dir: content_dir()? })?;
+            let mut host = openheim_net::host::Host::open(world, listener, openheim_net::host::Config { name: "Shots".into(), password: String::new(), most: 10, content_dir: content_dir()?, desk: None })?;
             own = host.address().to_string();
             std::thread::spawn(move || loop { host.tick(); std::thread::sleep(Duration::from_secs_f32(openheim_net::TICK)); });
             &own
         };
         let mut guests: Vec<(Sim, Link)> = cast[1..].iter().map(|c| (Sim::new(SEED, content.clone()), Link::new(address, &key(c.0), c.0, "", print))).collect();
         self.game.join(address, &key("Haru"), "Haru", "")?;
+        // Nobody wants to read this on a real server.
+        let mut lines = if address_is_ours { vec!["여기 화덕 옆으로 와", "나무 좀 더 있어? 지붕에 쓸 게 모자라", "Coming! 활은 내가 들고 있을게"] } else { vec![] };
         let mut last = Instant::now();
         let mut play = |h: &mut Self, seconds: f32, busy: bool| -> Result<(), String> {
             let start = Instant::now();
@@ -605,6 +617,7 @@ impl Headless {
                 last = Instant::now();
                 for (i, (sim, link)) in guests.iter_mut().enumerate() {
                     while let Some(news) = link.next(sim) { if let News::World(w) = news { *sim = link::mirror(&w, content.clone()); } }
+                    if busy && lines.len() > i && !lines[i].is_empty() { link.say(std::mem::take(&mut lines[i])); }
                     let t = start.elapsed().as_secs_f32();
                     let act = match i { 0 => Input { attack: true, cam_yaw: 2.6, ..Input::default() }, 1 => Input { attack: t % 1.6 < 1.4, cam_yaw: 0.7, aim: Some((sim.player.pos + Vec3::Y * 1.6, Vec3::new(0.6, 0.15, 0.7).normalize())), ..Input::default() }, _ => Input { block: true, cam_yaw: PI + 0.5, ..Input::default() } };
                     link.step(sim, if busy { act } else { Input::default() }, false, dt);
@@ -623,6 +636,8 @@ impl Headless {
         self.pose(0.0, 0.2, 4.6);
         for i in 0..3 { play(&mut self, 0.9, true)?; self.shot(dir, &format!("72-together-{i}"), 0.4, true)?; }
         self.pose(0.35, 0.12, 3.4); play(&mut self, 1.2, true)?; self.shot(dir, "73-together-night", 0.93, true)?;
+        self.game.hud.chat.open = true; self.game.hud.chat.text = "응, 지금 갈게".into();
+        self.pose(0.0, 0.2, 4.6); self.shot(dir, "74-chat", 0.4, true)?; self.game.hud.chat.open = false;
         println!("{} others in sight, {:.0} ms", self.game.sim.others.len(), self.game.link.as_ref().map_or(0.0, |l| l.ping * 1000.0));
         Ok(())
     }
