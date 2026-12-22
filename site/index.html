@@ -24,6 +24,8 @@ h1 { font-size: clamp(46px, 9vw, 92px); line-height: 1; letter-spacing: .02em; c
 header p { max-width: 34em; margin: 16px 0 28px; font-size: 20px; }
 .get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; }
 .main { padding: 14px 26px; font-size: 19px; font-weight: 700; color: var(--ink); background: var(--coral); border-radius: 10px; text-decoration: none; }
+.second { padding: 12px 22px; color: var(--paper); border: 2px solid var(--lamp); border-radius: 10px; text-decoration: none; }
+.second:hover { background: #ffcf8633; }
 .main:hover { background: var(--lamp); }
 main { padding: 56px var(--side) 24px; }
 h2 { margin: 0 0 14px; font-size: 26px; color: var(--lamp); }
@@ -44,17 +46,18 @@ small { opacity: .8; font-size: 15px; }
   <p class="ko">등대가 모두 꺼진 군도에서 채집하고, 짓고, 싸우는 생존 제작 게임. 오픈소스라서 누구나 무엇이든 바꿀 수 있습니다.</p>
   <p class="en">Gather, build and fight on islands where every lighthouse has gone dark. Open source, so anyone can change anything.</p>
   <div class="get">
-    <a class="main" id="download" href="https://github.com/MovieHolic-Plex/openheim/releases/tag/latest-build"><span class="ko">내려받기</span><span class="en">Download</span></a>
+    <a class="main" href="play/"><span class="ko">브라우저에서 바로 하기</span><span class="en">Play in the browser</span></a>
+    <a class="second" id="download" href="https://github.com/MovieHolic-Plex/openheim/releases/tag/latest-build"><span class="ko">내려받기</span><span class="en">Download</span></a>
     <span><a href="https://github.com/MovieHolic-Plex/openheim/releases/download/latest-build/openheim-windows.zip">Windows</a> · <a href="https://github.com/MovieHolic-Plex/openheim/releases/download/latest-build/openheim-macos.tar.gz">macOS</a> · <a href="https://github.com/MovieHolic-Plex/openheim/releases/download/latest-build/openheim-linux.tar.gz">Linux</a> · <a href="https://github.com/MovieHolic-Plex/openheim">GitHub</a></span>
   </div>
 </header>
 <main>
   <section>
     <h2><span class="ko">함께 하기</span><span class="en">Play together</span></h2>
-    <ol class="ko"><li>내려받아 압축을 풀고 <code>openheim</code>을 실행합니다.</li><li>이름을 적고 <strong>공식 서버</strong>를 누릅니다. 최대 10명이 한 세계에서 삽니다.</li><li>Enter로 대화하고, <code>/trust 이름</code>으로 친구와 함께 짓습니다.</li></ol>
-    <ol class="en"><li>Download, unpack and run <code>openheim</code>.</li><li>Enter a name and pick the <strong>official server</strong>. Up to ten people share one world.</li><li>Press Enter to talk, and use <code>/trust NAME</code> to build with a friend.</li></ol>
-    <small class="ko">브라우저가 아니라 내려받아 하는 게임입니다. 서명이 없어 처음 실행할 때 경고가 나올 수 있습니다.</small>
-    <small class="en">The game runs on your computer, not in the browser. It is unsigned, so your system may warn you the first time.</small>
+    <ol class="ko"><li><a href="play/">브라우저에서 바로 열거나</a>, 내려받아 압축을 풀고 <code>openheim</code>을 실행합니다.</li><li>이름을 적고 <strong>공식 서버</strong>를 누릅니다. 최대 10명이 한 세계에서 삽니다.</li><li>Enter로 대화하고, <code>/trust 이름</code>으로 친구와 함께 짓습니다.</li></ol>
+    <ol class="en"><li><a href="play/">Open it in the browser</a>, or download, unpack and run <code>openheim</code>.</li><li>Enter a name and pick the <strong>official server</strong>. Up to ten people share one world.</li><li>Press Enter to talk, and use <code>/trust NAME</code> to build with a friend.</li></ol>
+    <small class="ko">브라우저 판은 최신 Chrome이나 Edge와 키보드, 마우스가 필요합니다. 내려받은 판이 더 빠르고, 서명이 없어 처음 실행할 때 경고가 나올 수 있습니다.</small>
+    <small class="en">The browser version needs a current Chrome or Edge, a keyboard and a mouse. The download runs faster; it is unsigned, so your system may warn you the first time.</small>
   </section>
   <section class="wide"><img src="images/forest.png" width="1280" height="720" loading="lazy" alt="호박숲 / The amber woods"><img src="images/boss.png" width="1280" height="720" loading="lazy" alt="늙은 종지기 / The old toller"></section>
   <section>

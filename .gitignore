@@ -2,3 +2,4 @@
 .playtest/
 node_modules/
 native/target/
+native/web/dist/

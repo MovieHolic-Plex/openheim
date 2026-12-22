@@ -1,7 +1,7 @@
 //! Real sockets, real time: a host and players with a slow connection between them.
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use openheim_core::{content::Content, inventory::{SLOTS, Stack}, sim::*};
-use openheim_net::{TICK, files, host::{Config, Host}, Word, desk::mark, link::{Link, News, State, Why, ask, mirror}};
+use openheim_net::{TICK, files, host::{Config, Host}, Word, desk::mark, link::{Link, News, State, Why, mirror}, wire::ask};
 use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant}};
 
 const IDLE: Input = Input { walk: Vec2::ZERO, cam_yaw: 0.0, sprint: false, jump: false, dodge: false, attack: false, block: false, interact: false, aim: None, place: false, dismantle: false, free: false };

@@ -78,10 +78,13 @@ pub struct Gpu {
     globals: wgpu::Buffer, globals_group: wgpu::BindGroup, shadow_view: wgpu::TextureView, shadow_group: wgpu::BindGroup,
     main: wgpu::RenderPipeline, thin: wgpu::RenderPipeline, shadow: wgpu::RenderPipeline, water: wgpu::RenderPipeline, sky: wgpu::RenderPipeline, post: [wgpu::RenderPipeline; 3],
     post_layout: wgpu::BindGroupLayout, sampler: wgpu::Sampler, instances: wgpu::Buffer, targets: Option<Targets>, next_id: u64, pub triangles: u64,
+    /// Share of the screen's resolution the world is drawn at; the interface always stays sharp.
+    pub scale: f32,
 }
 
 /// Opens Vulkan/DX12/Metal, and OpenGL only when none of those has a GPU. Opening Vulkan and OpenGL
 /// together crashes inside some hybrid-GPU laptop drivers. WGPU_BACKEND=vulkan|dx12|gl overrides the choice.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn instance() -> wgpu::Instance {
     let open = |backends| { let mut d = wgpu::InstanceDescriptor::new_without_display_handle(); d.backends = backends; wgpu::Instance::new(d) };
     if let Some(chosen) = wgpu::Backends::from_env() { return open(chosen); }
@@ -89,11 +92,14 @@ pub fn instance() -> wgpu::Instance {
     if pollster::block_on(primary.enumerate_adapters(wgpu::Backends::PRIMARY)).is_empty() { open(wgpu::Backends::GL) } else { primary }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn instance() -> wgpu::Instance { let mut d = wgpu::InstanceDescriptor::new_without_display_handle(); d.backends = wgpu::Backends::BROWSER_WEBGPU; wgpu::Instance::new(d) }
+
 impl Gpu {
     /// `surface` is None when rendering off screen.
-    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() })).map_err(|e| format!("no usable GPU: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("GPU device: {e}"))?;
+    pub async fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, String> {
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() }).await.map_err(|e| format!("no usable GPU: {e}"))?;
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.map_err(|e| format!("GPU device: {e}"))?;
         // The shader applies gamma itself, so prefer a non-sRGB target.
         let format = match surface { Some(s) => { let f = s.get_capabilities(&adapter).formats; *f.iter().find(|f| !f.is_srgb()).unwrap_or(&f[0]) } None => wgpu::TextureFormat::Rgba8Unorm };
         let info = adapter.get_info();
@@ -161,7 +167,7 @@ impl Gpu {
             icon: pipeline(P { vs: "vs_main", fs: Some("fs_icon"), groups: &scene[..1], format: ICON, blend: false, depth: Some((true, Less)), samples: SAMPLES, cull: true, bias: 0 }),
             ui: egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default()), joints, joints_group, cloth, bodies,
             instances: instance_buffer(&device, 4096), adapter: format!("{} ({})", info.name, info.backend),
-            format, globals, globals_group, shadow_view, shadow_group, post_layout, sampler, targets: None, next_id: 0, triangles: 0, device, queue,
+            format, globals, globals_group, shadow_view, shadow_group, post_layout, sampler, targets: None, next_id: 0, triangles: 0, scale: 1.0, device, queue,
         })
     }
 
@@ -239,7 +245,7 @@ impl Gpu {
     }
 
     pub fn render(&mut self, frame: &mut Frame, cam: &Camera, env: &Env, out: &wgpu::TextureView, size: (u32, u32)) {
-        self.resize(size);
+        self.resize(((size.0 as f32 * self.scale) as u32 & !1, (size.1 as f32 * self.scale) as u32 & !1).max((2, 2)));
         let aspect = size.0 as f32 / size.1 as f32;
         let view = Mat4::look_to_rh(cam.eye, cam.dir, Vec3::Y);
         let (ty, tx) = ((cam.fov / 2.0).tan(), (cam.fov / 2.0).tan() * aspect);
@@ -323,11 +329,14 @@ impl Gpu {
         self.queue.submit([enc.finish()]);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self) { let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }); }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn offscreen(&self, (width, height): (u32, u32)) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: self.format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] })
     }
+    #[cfg(not(target_arch = "wasm32"))]
     /// Read an offscreen RGBA texture back. Width must be a multiple of 64.
     pub fn read(&self, tex: &wgpu::Texture) -> Vec<u8> {
         let size = tex.size();

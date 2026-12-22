@@ -114,11 +114,22 @@ fn read(path: &Path) -> Result<Save, Failure> {
 /// Where the current file goes when it is replaced. A corrupt one must not push out the good backup.
 fn backup(path: &Path) -> PathBuf { beside(path, if matches!(read(path), Err(Failure::Corrupt(_))) { ".broken" } else { ".bak" }) }
 
+/// The world as JSON.
+pub fn text(sim: &Sim) -> Result<String, String> {
+    let text = serde_json::to_string(&Save::of(sim)).map_err(|e| e.to_string())?;
+    // Not-a-number turns into null, which would not load again.
+    serde_json::from_str::<Save>(&text).map_err(|e| format!("the world cannot be saved: {e}"))?;
+    Ok(text)
+}
+pub fn parse(text: &str, content: Arc<Content>) -> Result<Sim, String> {
+    let Header { version } = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if version > VERSION { return Err("saved by a newer version of the game".into()); }
+    Ok(serde_json::from_str::<Save>(text).map_err(|e| e.to_string())?.into_sim(content))
+}
+
 /// Writes the world. The previous file stays as `.bak`; `path` itself is replaced in one step.
 pub fn store(sim: &Sim, path: &Path) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&Save::of(sim)).map_err(|e| e.to_string())?;
-    // Not-a-number turns into null, which would not load again.
-    serde_json::from_slice::<Save>(&bytes).map_err(|e| format!("the world cannot be saved: {e}"))?;
+    let bytes = text(sim)?.into_bytes();
     if let Some(dir) = path.parent() { fs::create_dir_all(dir).map_err(|e| say(dir, e))?; }
     let fresh = beside(path, ".tmp");
     fs::File::create(&fresh).and_then(|mut f| { f.write_all(&bytes)?; f.sync_all() }).map_err(|e| say(&fresh, e))?;

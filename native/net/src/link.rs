@@ -1,9 +1,10 @@
 //! Joins a world that runs elsewhere and keeps a mirror of it.
 //! The player's own steps are predicted at once and corrected when the host answers; everyone else is shown a moment late, between two known frames.
-use crate::{Built, Change, FROM_SERVER, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, Word, World, greet, greeting, pack, receive, with_port};
+use crate::{Built, Change, Frame, No, Other, Own, Slots, Step, TICK, ToClient, ToServer, Word, World, pack, wire::{Out, Post, dial}};
 use glam::Vec3;
 use openheim_core::{content::Content, creatures::{Creature, RING_SPEED}, inventory::{Inventory, SLOTS, Stack}, math::angle_diff, sim::{Drop, Event, Falling, Input, Player, Sim}};
-use std::{collections::VecDeque, io::{BufReader, Write}, net::{Shutdown, TcpStream, ToSocketAddrs}, sync::{Arc, mpsc::{Receiver, Sender, SyncSender, channel, sync_channel}}, time::{Duration, Instant}};
+use std::{collections::VecDeque, sync::{Arc, mpsc::Receiver}, time::Duration};
+use web_time::Instant;
 
 /// How far behind the host the others are shown, in seconds. Covers uneven arrival.
 const DELAY: f64 = 0.1;
@@ -23,8 +24,6 @@ pub enum News { /// Unpack with `files::unpack` and load; the server's rules and
     Content(Vec<u8>), /// Make a mirror of this world with `mirror`.
     World(World) }
 
-enum Post { Open(Sender<Vec<u8>>), Got(ToClient), End(Why) }
-
 pub struct Link {
     pub address: String, pub state: State, /// Seconds between a step and the host's answer to it.
     pub ping: f32,
@@ -33,54 +32,12 @@ pub struct Link {
     pub words: Vec<Word>,
     /// The name others see.
     called: String,
-    post: Receiver<Post>, out: Option<Sender<Vec<u8>>>, played: bool, restarting: bool, retry: Instant, heard: Instant,
+    post: Receiver<Post>, out: Option<Out>, played: bool, restarting: bool, retry: Instant, heard: Instant,
     seq: u32, pending: VecDeque<Step>, unsent: Vec<Step>, since: f32, sent: VecDeque<(u32, Instant)>, own: Option<Own>, bag: Slots, build: (String, f32),
     /// Distance between where the player is and where they are shown, shrinking to nothing; `shown` is the part now included in `sim.player.pos`.
     drift: Vec3, shown: Vec3, /// Has the host told us where we are since we joined?
     placed: bool,
     frames: VecDeque<Frame>, clock: Option<f64>, falling: Vec<Falling>, falling_age: f32, drops: Vec<Drop>,
-}
-
-fn dial(address: &str, hello: ToServer) -> Receiver<Post> {
-    let (tell, post) = sync_channel(4000);
-    let address = with_port(address);
-    std::thread::spawn(move || { let why = talk(&address, &hello, &tell).err().unwrap_or(Why::Unreachable("closed".into())); let _ = tell.send(Post::End(why)); });
-    post
-}
-fn open(address: &str) -> Result<TcpStream, Why> {
-    let lost = |e: std::io::Error| Why::Unreachable(e.to_string());
-    let mut last = Why::Unreachable("no such address".into());
-    for a in address.to_socket_addrs().map_err(lost)? {
-        match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
-            Ok(mut s) => {
-                s.set_nodelay(true).and_then(|()| s.set_read_timeout(Some(Duration::from_secs(8)))).and_then(|()| s.set_write_timeout(Some(Duration::from_secs(8)))).and_then(|()| greet(&mut s)).map_err(lost)?;
-                let theirs = greeting(&mut s).map_err(lost)?;
-                return if theirs == PROTOCOL { Ok(s) } else { Err(Why::Version(theirs)) };
-            }
-            Err(e) => last = lost(e),
-        }
-    }
-    Err(last)
-}
-fn talk(address: &str, hello: &ToServer, tell: &SyncSender<Post>) -> Result<(), Why> {
-    let lost = |e: std::io::Error| Why::Unreachable(e.to_string());
-    let mut socket = open(address)?;
-    socket.write_all(&pack(hello)).map_err(lost)?;
-    let (out, letters) = channel::<Vec<u8>>();
-    let mut writer = socket.try_clone().map_err(lost)?;
-    // Ends, and hangs up, when the link is dropped.
-    std::thread::spawn(move || { for l in letters { if writer.write_all(&l).is_err() { break; } } let _ = writer.shutdown(Shutdown::Both); });
-    if tell.send(Post::Open(out)).is_err() { return Ok(()); }
-    let mut socket = BufReader::new(socket);
-    while tell.send(Post::Got(receive(&mut socket, FROM_SERVER).map_err(lost)?)).is_ok() {}
-    Ok(())
-}
-/// Ask a server how it is doing without joining.
-pub fn ask(address: &str) -> Result<Info, Why> {
-    let lost = |e: std::io::Error| Why::Unreachable(e.to_string());
-    let mut s = open(&with_port(address))?;
-    s.write_all(&pack(&ToServer::Ask)).map_err(lost)?;
-    match receive(&mut s, 4096).map_err(lost)? { ToClient::Info(i) => Ok(i), _ => Err(Why::Unreachable("an odd answer".into())) }
 }
 
 fn owner(number: u32) -> String { if number == 0 { String::new() } else { number.to_string() } }

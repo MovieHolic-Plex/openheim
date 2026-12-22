@@ -1,9 +1,14 @@
 //! Playing together over TCP. `host` runs a world for others, `link` joins one.
 //! The host decides everything; a player's own movement is also predicted on their computer so that it feels immediate.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod desk;
 pub mod files;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod host;
 pub mod link;
+#[cfg(not(target_arch = "wasm32"))]
+mod web;
+pub mod wire;
 
 use glam::Vec3;
 use openheim_core::{creatures::{Arrow, Creature, Ring}, inventory::Stack, sim::{Drop, Event, Falling, Input, Player, Request}, terrain::PropId};
@@ -19,6 +24,7 @@ pub const TICK: f32 = 1.0 / 30.0;
 pub const NAME_LENGTH: usize = 16;
 pub const TEXT_LENGTH: usize = 200;
 /// Largest message each side accepts.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const FROM_CLIENT: usize = 64 << 10;
 pub(crate) const FROM_SERVER: usize = 32 << 20;
 
@@ -137,6 +143,7 @@ pub(crate) fn greeting(from: &mut impl Read) -> io::Result<u32> {
     Ok(u32::from_le_bytes([b[4], b[5], b[6], b[7]]))
 }
 /// Adds the usual port to an address without one.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_port(address: &str) -> String {
     let a = address.trim();
     match a.rsplit_once(':') {

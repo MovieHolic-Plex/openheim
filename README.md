@@ -7,7 +7,7 @@ An open-source survival-crafting game where anyone can change anything by PR.
 
 ### [openheim.online](https://openheim.online)
 
-### [▶ 내려받아 바로 플레이 / Download and play](https://github.com/MovieHolic-Plex/openheim/releases/tag/latest-build)
+### [▶ 브라우저에서 바로 하기 / Play in the browser](https://openheim.online/play/) · [내려받기 / Download](https://github.com/MovieHolic-Plex/openheim/releases/tag/latest-build)
 
 Windows, Linux, macOS. 압축을 풀고 `openheim`을 실행하면 됩니다. main에 머지될 때마다 새로 빌드됩니다.
 서명이 없어 처음 실행할 때 경고가 나올 수 있습니다. The builds are unsigned, so your system may warn you the first time.
@@ -57,6 +57,8 @@ cd native
 cargo run --release
 cargo test --release
 ```
+
+브라우저 판은 `native/web/build.sh`로 만듭니다. For the browser version, see `native/web/build.sh`.
 
 ## 기여 / Contribute
 

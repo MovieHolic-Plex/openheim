@@ -1,8 +1,8 @@
 //! Runs a world that others play in.
-use crate::{Built, Change, FROM_CLIENT, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, Word, World, clean_name, clean_text, desk::{Desk, Person, mark}, files, greet, greeting, pack, receive};
+use crate::{Built, Change, FROM_CLIENT, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, Word, World, clean_name, clean_text, desk::{Desk, Person, mark}, files, greet, greeting, pack, receive, web};
 use glam::Vec3;
 use openheim_core::{building::Piece, content::{Content, stamp}, inventory::HOTBAR, sim::{Drop, Event, Input, Sim}, terrain::PropId};
-use std::{collections::{HashMap, HashSet, VecDeque}, io::Write, net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, SyncSender, TryRecvError, sync_channel}}, time::{Duration, Instant, SystemTime}};
+use std::{collections::{HashMap, HashSet, VecDeque}, io::{Read, Write}, net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, SyncSender, TryRecvError, sync_channel}}, time::{Duration, Instant, SystemTime}};
 
 pub struct Config { pub name: String, pub password: String, pub most: u32, pub content_dir: PathBuf, /// Folder of `admins.txt` and `bans.json`.
     pub desk: Option<PathBuf> }
@@ -20,7 +20,7 @@ const BREATH: f32 = 5.0;
 const PAUSE: f32 = 1.5;
 
 /// A player who passed the door.
-struct Guest { key: String, name: String, content: u64, inbox: Receiver<ToServer>, outbox: SyncSender<Arc<Vec<u8>>>, socket: TcpStream }
+struct Guest { key: String, name: String, content: u64, inbox: Receiver<ToServer>, outbox: SyncSender<Arc<Vec<u8>>>, socket: TcpStream, from: IpAddr }
 struct Conn { id: u32, guest: Guest, who: Person, breath: f32, hushed: bool, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, rights: Option<Vec<u32>>, drops: Vec<Drop>, gone: bool }
 impl Conn {
     fn tell(&mut self, letter: &Arc<Vec<u8>>) { self.gone |= self.guest.outbox.try_send(letter.clone()).is_err(); }
@@ -42,7 +42,7 @@ struct Ticket(Arc<Crowd>, IpAddr);
 impl Crowd {
     fn enter(self: &Arc<Self>, ip: IpAddr) -> Option<Ticket> {
         let mut m = self.0.lock().unwrap();
-        if m.values().sum::<usize>() >= SOCKETS || m.get(&ip).is_some_and(|n| *n >= SOCKETS_EACH) { return None; }
+        if m.values().sum::<usize>() >= SOCKETS || (!ip.is_loopback() && m.get(&ip).is_some_and(|n| *n >= SOCKETS_EACH)) { return None; }
         *m.entry(ip).or_default() += 1;
         Some(Ticket(self.clone(), ip))
     }
@@ -55,36 +55,49 @@ impl std::ops::Drop for Ticket {
 }
 
 /// First words with whoever connects. Players go on to `door`; this thread then passes on what they send.
-fn receive_guest(mut socket: TcpStream, door: &SyncSender<Guest>, info: &Mutex<Info>, password: &str) -> std::io::Result<()> {
+fn receive_guest(mut socket: TcpStream, mut ticket: Ticket, door: &SyncSender<Guest>, info: &Mutex<Info>, password: &str) -> std::io::Result<()> {
     socket.set_nodelay(true)?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut first = [0];
+    socket.peek(&mut first)?;
+    // A browser: its real address is only believed when it comes through a proxy on this machine.
+    let browser = first == *b"G";
+    if browser && let Some(real) = web::accept(&mut socket)?.filter(|_| ticket.1.is_loopback()) {
+        let crowd = ticket.0.clone();
+        drop(ticket);
+        let Some(t) = crowd.enter(real) else { return Ok(()) };
+        ticket = t;
+    }
+    let (from, line) = (ticket.1, socket);
+    let mut socket: Box<dyn Read + Send> = if browser { Box::new(web::FromWeb::new(line.try_clone()?)) } else { Box::new(line.try_clone()?) };
+    let mut writer: Box<dyn Write + Send> = if browser { Box::new(web::ToWeb(line.try_clone()?)) } else { Box::new(line.try_clone()?) };
     let theirs = greeting(&mut socket)?;
-    greet(&mut socket)?;
+    greet(&mut writer)?;
     if theirs != PROTOCOL { return Ok(()); }
     let ToServer::Join { key, name, password: given, content } = receive(&mut socket, FROM_CLIENT)? else {
         let answer = info.lock().unwrap().clone();
-        return socket.write_all(&pack(&ToClient::Info(answer)));
+        return writer.write_all(&pack(&ToClient::Info(answer)));
     };
     if given != password {
         std::thread::sleep(Duration::from_secs(1)); // guessing takes a while
-        return socket.write_all(&pack(&ToClient::Refused(No::WrongPassword)));
+        return writer.write_all(&pack(&ToClient::Refused(No::WrongPassword)));
     }
     if key.len() < 16 || key.len() > 64 { return Ok(()); }
     let (outbox, letters) = sync_channel::<Arc<Vec<u8>>>(600);
     // Bounded: a player who floods the server only slows down their own connection.
     let (forward, inbox) = sync_channel(256);
-    let mut writer = socket.try_clone()?;
+    let end = line.try_clone()?;
     std::thread::spawn(move || {
         if letters.into_iter().all(|l| writer.write_all(&l).is_ok()) {
             // The last words get lost when a socket closes on somebody who is still talking.
-            let _ = writer.shutdown(Shutdown::Write);
+            let _ = end.shutdown(Shutdown::Write);
             std::thread::sleep(Duration::from_secs(1));
         }
-        let _ = writer.shutdown(Shutdown::Both);
+        let _ = end.shutdown(Shutdown::Both);
     });
-    if door.send(Guest { key, name: clean_name(&name), content, inbox, outbox, socket: socket.try_clone()? }).is_err() { return Ok(()); }
-    socket.set_read_timeout(Some(Duration::from_secs(12)))?;
+    if door.send(Guest { key, name: clean_name(&name), content, inbox, outbox, socket: line.try_clone()?, from }).is_err() { return Ok(()); }
+    line.set_read_timeout(Some(Duration::from_secs(12)))?;
     let mut socket = std::io::BufReader::new(socket);
     while forward.send(receive(&mut socket, FROM_CLIENT)?).is_ok() {}
     Ok(())
@@ -122,7 +135,7 @@ impl Host {
             let Some(ticket) = socket.peer_addr().ok().and_then(|a| crowd.enter(a.ip())) else { continue };
             let (door, info, password) = (door_in.clone(), shared.clone(), password.clone());
             // Out of threads: turn this one away and carry on.
-            let _ = std::thread::Builder::new().spawn(move || { let _ticket = ticket; let _ = receive_guest(socket, &door, &info, &password); });
+            let _ = std::thread::Builder::new().spawn(move || { let _ = receive_guest(socket, ticket, &door, &info, &password); });
         });
         let mut builders = HashMap::new();
         let (pieces, gone) = (sim.building.list.iter().map(|p| (p.id, told(p, &mut builders, sim.shared))).collect(), sim.gone.clone());
@@ -136,8 +149,7 @@ impl Host {
         // The same player again: their old connection is dead, even if nobody noticed yet.
         for c in self.conns.iter_mut().filter(|c| c.guest.key == guest.key) { c.gone = true; }
         self.dismiss();
-        let Ok(from) = guest.socket.peer_addr() else { return };
-        let mut who = Person { name: guest.name.clone(), mark: mark(&guest.key), address: from.ip() };
+        let mut who = Person { name: guest.name.clone(), mark: mark(&guest.key), address: guest.from };
         if let Some(no) = self.desk.refuses(&who) { println!("{} was turned away: {no:?}", who.name); let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::Refused(no)))); return; }
         // Nobody passes for somebody else who is here.
         let taken = |name: &str| self.conns.iter().any(|c| c.who.name.to_lowercase() == name.to_lowercase());

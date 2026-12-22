@@ -2,7 +2,8 @@
 use crate::ui::{CORAL, INK, LAMP, PAPER, TEAL, dim};
 use egui::{Color32, FontId, Key, Rect, TextEdit, TextFormat, Ui, pos2, text::LayoutJob, vec2};
 use openheim_net::{TEXT_LENGTH, Word};
-use std::{collections::HashSet, time::Instant};
+use std::collections::HashSet;
+use web_time::Instant;
 
 const WIDTH: f32 = 400.0;
 /// Seconds a line stays, and how many are kept.
