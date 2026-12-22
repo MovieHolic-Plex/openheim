@@ -1,36 +1,17 @@
 //! The content folder as one message, so that players of a changed server need to install nothing.
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use openheim_core::content::{Files, gather};
 use std::{fs, io::{Read, Write}, path::{Component, Path, PathBuf}};
 
-type Files = Vec<(String, String)>;
 /// Largest unpacked content a player accepts.
 const MOST: u64 = 64 << 20;
 
-/// Every .json below `dir` with its path, in a fixed order and with the same line ends on every system.
-fn gather(dir: &Path) -> Result<Files, String> {
-    fn walk(root: &Path, dir: &Path, out: &mut Files) -> std::io::Result<()> {
-        for e in fs::read_dir(dir)? {
-            let path = e?.path();
-            // Whatever tools leave behind is not content.
-            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
-            if path.is_dir() { walk(root, &path, out)?; }
-            else if path.extension().is_some_and(|x| x == "json") {
-                let name = path.strip_prefix(root).expect("below the root").iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/");
-                out.push((name, fs::read_to_string(&path)?.replace('\r', "")));
-            }
-        }
-        Ok(())
-    }
-    let mut files = vec![];
-    walk(dir, dir, &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
-    files.sort();
-    Ok(files)
-}
-fn hash(files: &Files) -> u64 {
+/// Tells two versions of the content apart.
+pub fn hash(files: &Files) -> u64 {
     files.iter().flat_map(|(n, t)| [n.as_bytes(), &[0], t.as_bytes(), &[0]]).flatten().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// Tells two versions of the content apart.
+/// The same for a folder.
 pub fn fingerprint(dir: &Path) -> Result<u64, String> { gather(dir).map(|f| hash(&f)) }
 
 /// The fingerprint and the packed files.
@@ -41,14 +22,19 @@ pub fn pack(dir: &Path) -> Result<(u64, Vec<u8>), String> {
     Ok((hash(&files), gz.finish().map_err(|e| e.to_string())?))
 }
 
-/// Write packed files into a folder of their own below `under`, and return it. They come from a stranger: nothing else is touched.
-pub fn unpack(packed: &[u8], under: &Path) -> Result<PathBuf, String> {
+/// The files in what a server sent. It comes from a stranger, so names that lead elsewhere are refused.
+pub fn open(packed: &[u8]) -> Result<Files, String> {
     let mut bytes = vec![];
     GzDecoder::new(packed).take(MOST + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MOST { return Err("the server's content is too large".into()); }
     let files: Files = postcard::from_bytes(&bytes).map_err(|e| e.to_string())?;
     let safe = |n: &str| n.ends_with(".json") && !n.contains(['\\', ':', '\0']) && Path::new(n).components().all(|c| matches!(c, Component::Normal(_)));
     if let Some((n, _)) = files.iter().find(|f| !safe(&f.0)) { return Err(format!("the server sent a file with a forbidden name: {n:?}")); }
+    Ok(files)
+}
+/// Write packed files into a folder of their own below `under`, and return it. Nothing else is touched.
+pub fn unpack(packed: &[u8], under: &Path) -> Result<PathBuf, String> {
+    let files = open(packed)?;
     let dir = under.join(format!("{:016x}", hash(&files)));
     if dir.exists() { fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?; }
     for (name, text) in &files {

@@ -119,7 +119,11 @@ impl Body {
         let (solids, tools): (Vec<_>, Vec<_>) = self.solids().into_iter().partition(|s| s.mode == Mode::Add);
         let layers = solids.iter().map(|s| s.layer + 1).max().unwrap_or(0);
         // Layers do not depend on each other, so a few threads share them.
+        #[cfg(not(target_arch = "wasm32"))]
         let next = std::sync::atomic::AtomicUsize::new(0);
+        #[cfg(target_arch = "wasm32")]
+        let mut done: Vec<(usize, Vec<SkinVertex>)> = (0..layers).map(|l| (l, self.surface(&solids, &tools, l))).collect();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut done: Vec<(usize, Vec<SkinVertex>)> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get())).map(|_| scope.spawn(|| {
                 let mut mine = vec![];

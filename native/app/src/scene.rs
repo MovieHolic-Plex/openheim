@@ -1,8 +1,11 @@
 //! Turns the simulation into draw calls: chunk streaming on worker threads, character pose, sky colours.
-use crate::{character::Character, creature::{Herd, MUD}, gpu::{Camera, Env, Frame, Gpu, Look, Mesh, Skin}};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::creature::MUD;
+use crate::{character::Character, creature::Herd, gpu::{Camera, Env, Frame, Gpu, Look, Mesh, Skin}};
 use glam::{Mat4, Vec2, Vec3, Vec3Swizzles};
 use openheim_core::{content::{Content, stamp}, inventory::Inventory, math::Rng, shape::{Opts, Prim, Shape, Surface, Vertex, trs}, sim::*, terrain::*};
-use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, Mutex, mpsc}, time::{Instant, SystemTime}};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::Arc, time::SystemTime};
+use web_time::Instant;
 
 const GRASS_RANGE: f32 = 120.0;
 /// Tiles closer than this get dense grass; trees closer than LEAF_RANGE get real leaves.
@@ -14,13 +17,54 @@ const FULL_LEAVES: f32 = 24.0;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Job { Chunk(ChunkId, bool), Grass(ChunkId, bool) }
 type Built = (Job, Vec<Vertex>, Vec<Vertex>);
+type Order = (Arc<Terrain>, Job, Vec<[f32; 4]>);
+fn build((terrain, job, covered): Order) -> Built {
+    let (a, b) = match job {
+        Job::Chunk(id, near) => { terrain.props(id); terrain.chunk_mesh(id, if near { 1 } else { 4 }) }
+        Job::Grass(id, near) => (terrain.grass_mesh(id, near, &covered), vec![]),
+    };
+    (job, a, b)
+}
+/// Builds land and grass beside the game: on threads of its own, or in a browser a few at a time between two frames.
+#[cfg(not(target_arch = "wasm32"))]
+struct Workers { orders: std::sync::mpsc::Sender<Order>, built: std::sync::mpsc::Receiver<Built> }
+#[cfg(not(target_arch = "wasm32"))]
+impl Workers {
+    fn new() -> Self {
+        use std::sync::{Mutex, mpsc};
+        let ((orders, inbox), (outbox, built)) = (mpsc::channel::<Order>(), mpsc::channel());
+        let inbox = Arc::new(Mutex::new(inbox));
+        for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).clamp(1, 8)) {
+            let (inbox, outbox) = (inbox.clone(), outbox.clone());
+            std::thread::spawn(move || loop {
+                let Ok(order) = inbox.lock().unwrap().recv() else { return };
+                if outbox.send(build(order)).is_err() { return; }
+            });
+        }
+        Self { orders, built }
+    }
+    fn order(&mut self, o: Order) { self.orders.send(o).expect("workers alive"); }
+    fn ready(&mut self) -> Vec<Built> { self.built.try_iter().collect() }
+}
+#[cfg(target_arch = "wasm32")]
+struct Workers(std::collections::VecDeque<Order>);
+#[cfg(target_arch = "wasm32")]
+impl Workers {
+    fn new() -> Self { Self(Default::default()) }
+    fn order(&mut self, o: Order) { self.0.push_back(o); }
+    fn ready(&mut self) -> Vec<Built> {
+        let (start, mut done) = (Instant::now(), vec![]);
+        while start.elapsed().as_millis() < 5 && let Some(o) = self.0.pop_front() { done.push(build(o)); }
+        done
+    }
+}
 
 struct Chunk { near: bool, land: Arc<Mesh>, water: Option<Arc<Mesh>> }
 struct Chip { pos: Vec3, vel: Vec3, life: f32, spin: f32, size: f32, mesh: String }
 
 pub struct Scene {
     pub view: i32, pub cam_yaw: f32, pub cam_pitch: f32, pub cam_dist: f32,
-    chunks: HashMap<ChunkId, Chunk>, grass: HashMap<ChunkId, (bool, Option<Arc<Mesh>>)>, plants: HashMap<String, (Arc<Mesh>, [Arc<Mesh>; 2])>, pending: HashSet<Job>, jobs: mpsc::Sender<(Arc<Terrain>, Job, Vec<[f32; 4]>)>, built: mpsc::Receiver<Built>,
+    chunks: HashMap<ChunkId, Chunk>, grass: HashMap<ChunkId, (bool, Option<Arc<Mesh>>)>, plants: HashMap<String, (Arc<Mesh>, [Arc<Mesh>; 2])>, pending: HashSet<Job>, workers: Workers,
     /// Rectangles built over in each grass tile, as last requested.
     covered: HashMap<ChunkId, Vec<[f32; 4]>>,
     models: HashMap<String, Arc<Mesh>>, player: Character, /// Everyone else, by seat id.
@@ -32,22 +76,7 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(gpu: &mut Gpu, content: &Content, dir: PathBuf, view: i32) -> Result<Self, String> {
-        let (jobs, inbox) = mpsc::channel::<(Arc<Terrain>, Job, Vec<[f32; 4]>)>();
-        let (outbox, built) = mpsc::channel();
-        let inbox = Arc::new(Mutex::new(inbox));
-        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).clamp(1, 8));
-        for _ in 0..workers {
-            let (inbox, outbox) = (inbox.clone(), outbox.clone());
-            std::thread::spawn(move || loop {
-                let Ok((terrain, job, covered)) = inbox.lock().unwrap().recv() else { return };
-                let (a, b) = match job {
-                    Job::Chunk(id, near) => { terrain.props(id); terrain.chunk_mesh(id, if near { 1 } else { 4 }) }
-                    Job::Grass(id, near) => (terrain.grass_mesh(id, near, &covered), vec![]),
-                };
-                if outbox.send((job, a, b)).is_err() { return; }
-            });
-        }
-        let mut s = Self { view, cam_yaw: 0.0, cam_pitch: 0.22, cam_dist: 5.2, chunks: HashMap::new(), grass: HashMap::new(), plants: HashMap::new(), pending: HashSet::new(), jobs, built, covered: HashMap::new(), models: HashMap::new(), player: Character::new(&content.bodies["keeper"])?, others: HashMap::new(), skin: gpu.skin(&content.bodies["keeper"].build()), herd: Herd::new(gpu, content), revision: 0, chips: vec![], rng: Rng::new(5), doors: HashMap::new(), shake: 0.0, stamp: stamp(&dir), dir, checked: Instant::now() };
+        let mut s = Self { view, cam_yaw: 0.0, cam_pitch: 0.22, cam_dist: 5.2, chunks: HashMap::new(), grass: HashMap::new(), plants: HashMap::new(), pending: HashSet::new(), workers: Workers::new(), covered: HashMap::new(), models: HashMap::new(), player: Character::new(&content.bodies["keeper"])?, others: HashMap::new(), skin: gpu.skin(&content.bodies["keeper"].build()), herd: Herd::new(gpu, content), revision: 0, chips: vec![], rng: Rng::new(5), doors: HashMap::new(), shake: 0.0, stamp: stamp(&dir), dir, checked: Instant::now() };
         s.build_models(gpu, content);
         Ok(s)
     }
@@ -91,7 +120,7 @@ impl Scene {
 
     /// Request missing chunks and upload finished ones. Returns how many are still being built.
     pub fn stream(&mut self, gpu: &mut Gpu, sim: &Sim) -> usize {
-        while let Ok((job, a, b)) = self.built.try_recv() {
+        for (job, a, b) in self.workers.ready() {
             self.pending.remove(&job);
             match job {
                 Job::Chunk(id, near) => if let Some(land) = gpu.mesh(&a, true) { let water = gpu.mesh(&b, false); self.chunks.insert(id, Chunk { near, land, water }); },
@@ -119,7 +148,7 @@ impl Scene {
         wanted.sort_by_key(|w| w.0);
         for (_, job) in wanted { if self.pending.insert(job) {
             let covered = match job { Job::Grass(id, _) => { let c = inside(&id); if c.is_empty() { self.covered.remove(&id); } else { self.covered.insert(id, c.clone()); } c } Job::Chunk(..) => vec![] };
-            self.jobs.send((sim.terrain.clone(), job, covered)).expect("chunk workers alive");
+            self.workers.order((sim.terrain.clone(), job, covered));
         } }
         let keep = self.view + 1;
         self.chunks.retain(|id, _| ring(id) <= keep);
@@ -127,6 +156,7 @@ impl Scene {
         self.pending.len()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// A lone model on bare ground, for the `--model` previewer. Returns the frame and the model's size.
     pub fn exhibit(&self, gpu: &mut Gpu, sim: &Sim, id: &str, turn: f32) -> Result<(Frame, f32), String> {
         let (mut f, at) = (Frame::default(), sim.player.pos);

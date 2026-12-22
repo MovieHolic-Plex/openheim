@@ -497,7 +497,7 @@ fn open(mail: &Arc<Mutex<Mailbox>>) -> Option<cpal::Stream> {
 
 fn start<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: cpal::StreamConfig, mail: Arc<Mutex<Mailbox>>) -> Option<cpal::Stream> {
     let channels = usize::from(config.channels).max(1);
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos());
+    let seed = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos());
     let mut synth = Synth::new(config.sample_rate as f32, seed);
     device.build_output_stream(config, move |data: &mut [T], _: &cpal::OutputCallbackInfo| { receive(&mut synth, &mail); fill(&mut synth, data, channels); }, |_| {}, None).ok()
 }

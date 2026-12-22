@@ -1,4 +1,4 @@
-# Every merge to main becomes a download anyone can play, and a server build that servers fetch: the "latest-build" release.
+# Every merge to main becomes a download anyone can play, a server build that servers fetch (the "latest-build" release), and https://openheim.online with the game in the browser.
 # Started by hand on another branch, it only builds.
 name: play
 on:
@@ -52,8 +52,37 @@ jobs:
           name: openheim-${{ matrix.name }}
           path: openheim-*.*
           if-no-files-found: error
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Get wasm-bindgen
+        run: |
+          v=$(grep -A1 'name = "wasm-bindgen"' native/Cargo.lock | grep version | cut -d'"' -f2)
+          curl -fsSL --retry 5 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/wasm-bindgen'
+      - run: bash native/web/build.sh
+      - run: |
+          cp -r docs/images assets/icon.svg site/
+          cp -r native/web/dist site/play
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  site:
+    needs: [build, web]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
   publish:
-    needs: build
+    needs: [build, web]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

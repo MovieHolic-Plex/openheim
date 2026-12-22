@@ -1,8 +1,9 @@
 //! Openheim dedicated server.
 //!   openheim-server [--port N] [--world FILE] [--name NAME] [--players N] [--password-file FILE] [--content DIR] [--seed N] [--building owner|everyone]
+//!   openheim-server [--content DIR] --pack FILE     write the content as one file, for the browser
 //!   openheim-server --ask ADDRESS     print how a running server is doing; fails when it does not answer
 use openheim_core::{content::Content, save, sim::Sim};
-use openheim_net::{PORT, TICK, host::{Config, Host}, link};
+use openheim_net::{files, PORT, TICK, host::{Config, Host}, wire};
 use std::{net::TcpListener, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
 /// Seconds between automatic saves.
@@ -17,7 +18,8 @@ fn main() -> Result<(), String> {
         let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
         let number = |v: &str| v.parse::<i32>().map_err(|e| format!("{option}: {e}"));
         match option.as_str() {
-            "--ask" => { let i = link::ask(&value).map_err(|e| format!("{value}: {e:?}"))?; println!("{}: {} of {} players", i.name, i.players, i.most); return Ok(()); }
+            "--ask" => { let i = wire::ask(&value).map_err(|e| format!("{value}: {e:?}"))?; println!("{}: {} of {} players", i.name, i.players, i.most); return Ok(()); }
+            "--pack" => { let (_, bytes) = files::pack(&content.map_or_else(find_content, Ok)?)?; return std::fs::write(&value, bytes).map_err(|e| format!("{value}: {e}")); }
             "--port" => port = value.parse().map_err(|e| format!("--port: {e}"))?,
             "--world" => world = value.into(),
             "--name" => config.name = value,

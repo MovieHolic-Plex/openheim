@@ -114,18 +114,45 @@ pub struct Content {
     pub models: HashMap<String, Vec<Prim>>,
 }
 
+/// Paths below the content folder, and their text.
+pub type Files = Vec<(String, String)>;
+/// Every .json below `dir`, in a fixed order and with the same line ends on every system.
+pub fn gather(dir: &Path) -> Result<Files, String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Files) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let path = e?.path();
+            // Whatever tools leave behind is not content.
+            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
+            if path.is_dir() { walk(root, &path, out)?; }
+            else if path.extension().is_some_and(|x| x == "json") {
+                let name = path.strip_prefix(root).expect("below the root").iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/");
+                out.push((name, std::fs::read_to_string(&path)?.replace('\r', "")));
+            }
+        }
+        Ok(())
+    }
+    let mut files = vec![];
+    walk(dir, dir, &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
+    files.sort();
+    Ok(files)
+}
+
 impl Content {
-    pub fn load(dir: &Path) -> Result<Self, String> {
-        fn read<T: DeserializeOwned>(dir: &Path, file: &str) -> Result<T, String> {
-            let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
-            serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))
+    pub fn load(dir: &Path) -> Result<Self, String> { Self::parse(&gather(dir)?) }
+    /// From files that are already in memory.
+    pub fn parse(files: &Files) -> Result<Self, String> {
+        fn read<T: DeserializeOwned>(files: &Files, file: &str) -> Result<T, String> {
+            let (_, text) = files.iter().find(|f| f.0 == file).ok_or_else(|| format!("{file} is missing"))?;
+            serde_json::from_str(text).map_err(|e| format!("{file}: {e}"))
         }
-        /// Every .json file of a folder, keyed by file name.
-        fn folder<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<HashMap<String, T>, String> {
-            let files = std::fs::read_dir(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
-            files.filter_map(|f| f.ok()?.file_name().into_string().ok()?.strip_suffix(".json").map(str::to_owned)).map(|id| Ok((id.clone(), read(dir, &format!("{name}/{id}.json"))?))).collect()
+        /// Every file of a folder, keyed by its name.
+        fn folder<T: DeserializeOwned>(files: &Files, name: &str) -> Result<HashMap<String, T>, String> {
+            files.iter().filter_map(|(path, text)| Some((path, path.strip_prefix(name)?.strip_prefix('/')?.strip_suffix(".json").filter(|id| !id.contains('/'))?, text)))
+                .map(|(path, id, text)| Ok((id.to_owned(), serde_json::from_str(text).map_err(|e| format!("{path}: {e}"))?))).collect()
         }
-        let c = Self { items: read(dir, "items.json")?, stations: read(dir, "stations.json")?, pieces: read(dir, "pieces.json")?, bodies: folder(dir, "bodies")?, creatures: read(dir, "creatures.json")?, props: read(dir, "props.json")?, spawns: read(dir, "spawns.json")?, models: ["prop", "item", "piece"].into_iter().map(|kind| Ok(folder::<Vec<Prim>>(dir, &format!("models/{kind}"))?.into_iter().map(move |(id, m)| (format!("{kind}/{id}"), m)))).collect::<Result<Vec<_>, String>>()?.into_iter().flatten().collect() };
+        let mut models = HashMap::new();
+        for kind in ["prop", "item", "piece"] { models.extend(folder::<Vec<Prim>>(files, &format!("models/{kind}"))?.into_iter().map(|(id, m)| (format!("{kind}/{id}"), m))); }
+        let c = Self { items: read(files, "items.json")?, stations: read(files, "stations.json")?, pieces: read(files, "pieces.json")?, bodies: folder(files, "bodies")?, creatures: read(files, "creatures.json")?, props: read(files, "props.json")?, spawns: read(files, "spawns.json")?, models };
         for (biome, list) in &c.spawns { for (id, _) in list {
             if !c.props.contains_key(id) { return Err(format!("spawns.json: {biome} names unknown prop \"{id}\"")); }
         } }

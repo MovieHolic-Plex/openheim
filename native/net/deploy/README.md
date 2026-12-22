@@ -51,5 +51,19 @@ systemctl --user start openheim-update.timer
 journalctl --user -u openheim -u openheim-update -f # 지켜보기
 ```
 
+## 브라우저로 들어오게 하기 / Letting browsers in
+
+브라우저는 `wss://주소/ws`로 접속합니다. 서버는 같은 포트에서 웹소켓도 받으므로, 인증서가 있는 nginx가 넘겨주기만 하면 됩니다. `X-Real-IP`는 같은 컴퓨터의 프록시가 보낼 때만 믿습니다.
+
+```nginx
+location = /ws {
+    proxy_pass http://127.0.0.1:27700;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
 통신은 암호화되지 않습니다. 다른 곳에서 쓰는 비밀번호를 서버 비밀번호로 쓰지 마세요.
 Traffic is not encrypted. Do not reuse a password from elsewhere.

@@ -1,9 +1,10 @@
 //! The first screen: play alone or join others. Also remembers who the player is.
 use crate::ui::{CORAL, Hud, INK, LAMP, PAPER, TEAL, dim};
 use egui::{Align2, Color32, Rect, RichText, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
-use openheim_net::{Info, NAME_LENGTH, clean_name, link::{Why, ask}};
+use openheim_net::{Info, NAME_LENGTH, clean_name, link::Why, wire::ask_then};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, hash::{BuildHasher, RandomState}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
+use web_time::Instant;
 
 /// Servers anyone may join, listed in `servers.json`.
 #[derive(Clone, Deserialize)]
@@ -17,21 +18,18 @@ pub struct Profile { pub name: String, /// Recognises this player on servers the
     pub key: String, pub address: String, pub lang: usize }
 impl Default for Profile {
     fn default() -> Self {
-        // Every RandomState is seeded by the operating system.
-        let random = || RandomState::new().hash_one(0);
+        use crate::home::random;
         Self { name: String::new(), key: format!("{:016x}{:016x}", random(), random()), address: String::new(), lang: 0 }
     }
 }
-fn file() -> Option<PathBuf> { Some(crate::data_dir()?.join("openheim/player.json")) }
+const FILE: &str = "player.json";
 impl Profile {
     pub fn load() -> Self {
         let fresh = || { let p = Self::default(); p.store(); p };
-        file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Self>(&b).ok()).filter(|p| p.key.len() >= 16 && p.lang < 2).unwrap_or_else(fresh)
+        crate::home::read(FILE).and_then(|t| serde_json::from_str::<Self>(&t).ok()).filter(|p| p.key.len() >= 16 && p.lang < 2).unwrap_or_else(fresh)
     }
     pub fn store(&self) {
-        let Some(f) = file() else { return };
-        let done = std::fs::create_dir_all(f.parent().expect("has a folder")).and_then(|()| std::fs::write(&f, serde_json::to_vec_pretty(self).expect("plain data")));
-        if let Err(e) = done { eprintln!("{}: {e}", f.display()); }
+        crate::home::write(FILE, &serde_json::to_string_pretty(self).expect("plain data"));
     }
 }
 
@@ -42,6 +40,8 @@ pub enum Choice { /// Close the menu and go on.
 pub enum Behind { /// Nothing was started yet.
     Title, Alone, Online }
 
+/// A page cannot reach just any server, nor close itself.
+const WEB: bool = cfg!(target_arch = "wasm32");
 type Answer = Result<Info, Why>;
 pub struct Menu { pub profile: Profile, password: String, listed: Vec<Listed>, answers: Arc<Mutex<HashMap<String, Answer>>>, asked: Option<Instant>, /// What went wrong last time.
     pub notice: Option<Why>, /// The address being joined.
@@ -49,7 +49,9 @@ pub struct Menu { pub profile: Profile, password: String, listed: Vec<Listed>, a
 
 impl Menu {
     pub fn new() -> Self {
-        Self { profile: Profile::load(), password: String::new(), listed: serde_json::from_str(include_str!("../servers.json")).expect("servers.json is checked by a test"), answers: Arc::default(), asked: None, notice: None, joining: None }
+        let mut listed: Vec<Listed> = serde_json::from_str(include_str!("../servers.json")).expect("servers.json is checked by a test");
+        if let Some(address) = crate::home::server() { listed = vec![Listed { name: [address.clone(), address.clone()], address }]; }
+        Self { profile: Profile::load(), password: String::new(), listed, answers: Arc::default(), asked: None, notice: None, joining: None }
     }
     /// Ask the listed servers how full they are, now and then.
     fn look(&mut self) {
@@ -57,7 +59,7 @@ impl Menu {
         self.asked = Some(Instant::now());
         for s in &self.listed {
             let (address, answers) = (s.address.clone(), self.answers.clone());
-            std::thread::spawn(move || { let a = ask(&address); answers.lock().unwrap().insert(address, a); });
+            ask_then(&s.address, move |a| { answers.lock().unwrap().insert(address, a); });
         }
     }
 
@@ -66,7 +68,7 @@ impl Menu {
         let (r, mut choice) = (ui.max_rect(), None);
         let say = |ko: &str, en: &str| if hud.lang == 0 { ko } else { en }.to_owned();
         ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(if behind == Behind::Title { 70 } else { 120 }));
-        let height = if self.joining.is_some() { 152.0 } else { 354.0 + 56.0 * self.listed.len() as f32 + if behind == Behind::Online { 46.0 } else { 0.0 } };
+        let height = if self.joining.is_some() { 152.0 } else { (if WEB { 216.0 } else { 354.0 }) + 56.0 * self.listed.len() as f32 + if behind == Behind::Online { 46.0 } else { 0.0 } };
         let panel = Rect::from_center_size(r.center() + vec2(0.0, 48.0), vec2(460.0, height));
         hud.text(ui, pos2(r.center().x, (panel.top() - 62.0).max(r.top() + 40.0)), Align2::CENTER_CENTER, "OPENHEIM", 54.0, LAMP);
         ui.painter().rect(panel, 14.0, Color32::from_rgba_unmultiplied(27, 27, 43, 238), Stroke::new(1.0, dim(LAMP, 0.3)), StrokeKind::Inside);
@@ -98,11 +100,13 @@ impl Menu {
         };
         field(ui, say("이름", "Name"), say("다른 사람에게 보이는 이름", "What others see"), &mut self.profile.name, NAME_LENGTH, false);
         let join = |address: &str, password: &str| Some(Choice::Join { address: address.trim().to_owned(), password: password.to_owned() });
+        if !WEB {
         let typed = field(ui, say("주소", "Address"), "example.com".into(), &mut self.profile.address, 200, false);
         field(ui, say("비밀번호", "Password"), say("없으면 비워 둔다", "Leave empty if there is none"), &mut self.password, 64, true);
         let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let ready = !self.profile.address.trim().is_empty();
         if (ui.put(row(40.0), button(say("이 주소로 들어가기", "Join this address"), false)).clicked() || entered) && ready { choice = join(&self.profile.address, &self.password); }
+        }
         let answers = self.answers.lock().unwrap();
         for s in &self.listed {
             let at = row(44.0);
@@ -118,9 +122,9 @@ impl Menu {
         drop(answers);
         if let Some(why) = &self.notice { hud.text(ui, pos2(r.center().x, panel.top() - 14.0), Align2::CENTER_CENTER, &explain(why, hud.lang), 14.5, CORAL); }
         let at = row(30.0);
-        let half = vec2(at.width() / 2.0 - 6.0, at.height());
+        let half = vec2(if WEB { at.width() } else { at.width() / 2.0 - 6.0 }, at.height());
         if ui.put(Rect::from_min_size(at.min, half), egui::Button::new(if hud.lang == 0 { "English" } else { "한국어" })).clicked() { hud.lang = 1 - hud.lang; self.profile.lang = hud.lang; self.profile.store(); }
-        if ui.put(Rect::from_min_size(at.min + vec2(half.x + 12.0, 0.0), half), egui::Button::new(if hud.lang == 0 { "끝내기" } else { "Quit" })).clicked() { choice = Some(Choice::Quit); }
+        if !WEB && ui.put(Rect::from_min_size(at.min + vec2(half.x + 12.0, 0.0), half), egui::Button::new(if hud.lang == 0 { "끝내기" } else { "Quit" })).clicked() { choice = Some(Choice::Quit); }
 
         if let Some(Choice::Join { .. }) = &choice { self.notice = None; self.profile.name = clean_name(&self.profile.name); self.profile.store(); }
         choice
@@ -130,6 +134,7 @@ impl Menu {
 pub fn explain(why: &Why, lang: usize) -> String {
     let say = |ko: &str, en: &str| if lang == 0 { ko } else { en }.to_owned();
     match why {
+        Why::Version(theirs) if WEB && *theirs > openheim_net::PROTOCOL => say("서버가 새 버전입니다. 이 페이지를 새로고침해 주세요", "The server is newer. Please reload this page"),
         Why::Version(theirs) if *theirs > openheim_net::PROTOCOL => say("서버가 새 버전입니다. 게임을 다시 내려받아 주세요 (github.com/MovieHolic-Plex/openheim)", "The server is newer. Please download the game again (github.com/MovieHolic-Plex/openheim)"),
         Why::Version(_) => say("서버가 아직 옛 버전입니다", "The server still runs an older version"),
         Why::Full => say("자리가 다 찼습니다", "The server is full"),
