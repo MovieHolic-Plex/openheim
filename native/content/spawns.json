@@ -1,0 +1,34 @@
+{
+  "shore": [
+    ["flintstone",0.05],
+    ["pebble",0.05],
+    ["ropegrass",0.03],
+    ["boulder",0.01]
+  ],
+  "meadow": [
+    ["bellwillow",0.05],
+    ["branch",0.05],
+    ["pebble",0.045],
+    ["ropegrass",0.05],
+    ["berrybush",0.022],
+    ["boulder",0.016],
+    ["flintstone",0.012]
+  ],
+  "amberwood": [
+    ["umbrella",0.15],
+    ["goldcap",0.075],
+    ["branch",0.05],
+    ["glowcap",0.035],
+    ["berrybush",0.012],
+    ["pebble",0.025],
+    ["boulder",0.016]
+  ],
+  "highland": [
+    ["column",0.055],
+    ["skyglass",0.022],
+    ["boulder",0.03],
+    ["goldcap",0.022],
+    ["pebble",0.04],
+    ["flintstone",0.02]
+  ]
+}

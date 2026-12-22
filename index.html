@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Openheim</title>
+  <link rel="icon" href="assets/icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="world"></div>
+  <div id="hud">
+    <div id="cross"></div>
+    <div id="compass"></div>
+    <div id="clock"></div>
+    <div id="goal"><small data-ko="지금 할 일" data-en="Next"></small><span></span></div>
+    <div id="gains"></div>
+    <div id="boss" hidden><span id="bossName"></span><div class="bar"><i id="bossFill"></i></div></div>
+    <div id="prompt" hidden><kbd>E</kbd><span></span></div>
+    <div id="buildbar" hidden>
+      <strong id="buildName"></strong> <span id="buildCost"></span> <em id="buildHint"></em>
+      <small data-ko="Q 목록 · 휠 회전 · 클릭 설치 · X 철거 · Shift 자유 배치" data-en="Q pieces · Wheel rotate · Click place · X dismantle · Shift no snap"></small>
+    </div>
+    <div id="vitals">
+      <div id="status"></div>
+      <div id="food"></div>
+      <div id="hp" class="bar"><i id="hpFill"></i><span id="hpNum"></span></div>
+      <div id="stamina" class="bar"><i id="stFill"></i></div>
+    </div>
+    <div id="hotbar"></div>
+    <div id="fps"></div>
+  </div>
+  <div id="toast"></div>
+  <div id="banner"></div>
+
+  <section id="panel" class="sheet" hidden>
+    <div>
+      <h3 data-ko="가방" data-en="Pack"></h3>
+      <div id="bag" class="grid"></div>
+      <div id="chestBox" hidden><h3 data-ko="궤짝" data-en="Chest"></h3><div id="chest" class="grid"></div></div>
+      <p class="help" data-ko="클릭: 먹기·착용·손에 들기 · 드래그: 옮기기 · 우클릭: 버리기" data-en="Click: eat, wear or hold · Drag: move · Right-click: drop"></p>
+    </div>
+    <div>
+      <h3 data-ko="제작" data-en="Craft"></h3>
+      <div id="recipes"></div>
+    </div>
+  </section>
+  <section id="build" class="sheet" hidden><div><h3 data-ko="무엇을 지을까" data-en="What to build"></h3><div id="pieces"></div></div></section>
+  <section id="map" class="sheet" hidden><div><h3 data-ko="군도 지도" data-en="Map of the isles"></h3><canvas id="mapCanvas" width="560" height="560"></canvas></div></section>
+  <div id="tip" hidden></div>
+  <div id="fade"></div>
+
+  <main id="title">
+    <div id="titleBox">
+      <h1>Openheim</h1>
+      <p data-ko="꺼진 등대의 군도. 살아남고, 짓고, 오래된 종을 깨워라." data-en="An archipelago of dead lighthouses. Survive, build, and wake the old bell."></p>
+      <button id="continue" class="primary"></button>
+      <button id="fresh" data-ko="새로 시작" data-en="New world" hidden></button>
+      <div class="row"><button id="lang">한국어 / English</button><button id="quality">HD</button></div>
+      <dl>
+        <dt>WASD</dt><dd data-ko="이동" data-en="Move"></dd><dt>Shift</dt><dd data-ko="달리기" data-en="Sprint"></dd>
+        <dt>Space</dt><dd data-ko="점프" data-en="Jump"></dd><dt>F / Alt</dt><dd data-ko="구르기" data-en="Dodge"></dd>
+        <dt>LMB</dt><dd data-ko="공격·채집" data-en="Attack, harvest"></dd><dt>RMB</dt><dd data-ko="막기·받아치기" data-en="Block, parry"></dd>
+        <dt>E</dt><dd data-ko="줍기·사용" data-en="Pick up, use"></dd><dt>Tab</dt><dd data-ko="가방·제작" data-en="Pack, craft"></dd>
+        <dt>1–8</dt><dd data-ko="손에 들기·먹기" data-en="Hold, eat"></dd><dt>C</dt><dd data-ko="웅크리기" data-en="Sneak"></dd>
+        <dt>M</dt><dd data-ko="지도" data-en="Map"></dd><dt>Esc</dt><dd data-ko="멈춤·저장" data-en="Pause, save"></dd>
+      </dl>
+    </div>
+  </main>
+  <noscript>Openheim needs JavaScript and WebGL2.</noscript>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

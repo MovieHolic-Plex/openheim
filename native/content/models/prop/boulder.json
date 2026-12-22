@@ -1,0 +1,7 @@
+[
+  {"op":"rock","r":1.15,"color":7697263,"at":[0,0.42,0],"size":[1.2,0.86,0.98],"rot":[0.1,0.4,-0.13],"seed":7,"detail":13,"cuts":1,"rough":0.025,"vary":0.02,"smooth":true},
+  {"op":"rock","r":0.72,"color":7039334,"at":[0.86,0.16,0.42],"size":[1.1,0.72,0.9],"rot":[0.1,1.2,0.24],"seed":13,"detail":10,"cuts":0.95,"rough":0.025,"vary":0.02,"smooth":true},
+  {"op":"rock","r":0.46,"color":8288882,"at":[-0.98,0.06,0.5],"size":[1.15,0.7,0.9],"rot":[0,2.1,-0.1],"seed":19,"detail":8,"cuts":0.9,"rough":0.025,"vary":0.02,"smooth":true},
+  {"op":"rock","r":0.22,"color":7302248,"at":[0.35,0.03,1.12],"size":[1.2,0.7,1],"rot":[0,0.6,0.1],"seed":23,"detail":6,"cuts":0.8,"rough":0.025,"vary":0.02,"smooth":true},
+  {"op":"rock","r":0.15,"color":8025711,"at":[-0.42,0.02,1.08],"size":[1.1,0.7,1],"rot":[0,1.6,0],"seed":31,"detail":5,"cuts":0.8,"rough":0.025,"vary":0.02,"smooth":true}
+]

@@ -1,0 +1,14 @@
+{
+  "umbrella": {"name":["우산나무","Umbrella tree"],"hp":60,"tool":"axe","tier":0,"radius":0.4,"clump":true,"tree":8,"drops":{"wood":[6,9],"resin":[0,2]}},
+  "goldcap": {"name":["금빛우산나무","Goldcap tree"],"hp":60,"tool":"axe","tier":0,"radius":0.38,"clump":true,"tree":6.5,"drops":{"wood":[5,8],"resin":[1,2]}},
+  "bellwillow": {"name":["방울버들","Bellwillow"],"hp":45,"tool":"axe","tier":0,"radius":0.35,"clump":true,"tree":5.5,"drops":{"wood":[4,6],"fibre":[1,3]}},
+  "boulder": {"name":["바위","Boulder"],"hp":60,"tool":"pick","tier":0,"radius":1,"drops":{"stone":[6,9],"flint":[0,2]}},
+  "column": {"name":["현무암 기둥","Basalt column"],"hp":90,"tool":"pick","tier":0,"radius":1.1,"drops":{"stone":[8,12],"flint":[1,3]}},
+  "skyglass": {"name":["하늘유리 광맥","Skyglass vein"],"hp":90,"tool":"pick","tier":1,"radius":0.9,"drops":{"skyglass":[3,5],"stone":[1,3]},"light":[0.12,0.5,0.55]},
+  "branch": {"name":["나뭇가지","Branch"],"gather":{"wood":1},"regrow":420},
+  "pebble": {"name":["돌멩이","Loose stone"],"gather":{"stone":1},"regrow":420},
+  "flintstone": {"name":["부싯돌","Flint"],"gather":{"flint":1},"regrow":600},
+  "ropegrass": {"name":["밧줄풀","Ropegrass"],"gather":{"fibre":2},"regrow":300},
+  "berrybush": {"name":["불씨열매 덤불","Emberberry bush"],"gather":{"berry":3},"regrow":480},
+  "glowcap": {"name":["달갓버섯","Mooncap"],"gather":{"mooncap":1},"regrow":600,"light":[0.16,0.2,0.5]}
+}

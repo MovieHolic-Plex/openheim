@@ -1,0 +1,10 @@
+[
+  {"op":"lathe","profile":[[0,0],[0.09,0],[0.15,0.04],[0.18,0.1],[0.175,0.135],[0.158,0.135],[0.15,0.105],[0,0.105]],"seg":14,"color":6244922,"smooth":true,"surface":"wood","vary":0.05},
+  {"op":"lathe","profile":[[0.152,0.112],[0.08,0.116],[0,0.118]],"seg":14,"color":8013094,"smooth":true,"surface":"plain","vary":0.05},
+  {"op":"ball","r":0.026,"color":9062964,"at":[0.05,0.118,0.03],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","size":[1.1,0.6,1],"seed":0},
+  {"op":"ball","r":0.026,"color":11117711,"at":[-0.06,0.118,0.04],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","size":[1.1,0.6,1],"seed":1},
+  {"op":"ball","r":0.026,"color":9062964,"at":[0,0.118,-0.07],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","size":[1.1,0.6,1],"seed":2},
+  {"op":"ball","r":0.026,"color":7039550,"at":[-0.03,0.118,-0.01],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","size":[1.1,0.6,1],"seed":3},
+  {"op":"ball","r":0.026,"color":11117711,"at":[0.08,0.118,-0.04],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","size":[1.1,0.6,1],"seed":4},
+  {"op":"tube","path":[[0.06,0.12,0.05],[0.14,0.19,0.09],[0.23,0.27,0.14]],"r":[0.02,0.011,0.014],"seg":6,"color":8217932,"smooth":true,"surface":"wood","vary":0.08}
+]

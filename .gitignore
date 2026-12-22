@@ -1,0 +1,4 @@
+.omc/
+.playtest/
+node_modules/
+native/target/

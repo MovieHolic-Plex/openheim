@@ -1,0 +1,18 @@
+[
+  {"op":"tube","path":[[0,-0.02,0],[0.006,0.11,0],[0.02,0.2,0]],"r":[0.0303,0.0208,0.026],"seg":7,"color":9275256,"smooth":true,"surface":"plain","vary":0.08},
+  {"op":"lathe","profile":[[0.0325,0.188],[0.1196,0.174],[0.13,0.1831],[0.1209,0.2104],[0.0806,0.2468],[0.026,0.2611],[0,0.2624]],"seg":12,"color":6449812,"smooth":true,"surface":"plain","vary":0.05,"at":[0.02,0,0],"glow":0.14},
+  {"op":"lathe","profile":[[0,0.19],[0.1118,0.1779]],"seg":12,"color":9411540,"smooth":true,"surface":"plain","vary":0.05,"at":[0.02,0,0],"glow":0.8},
+  {"op":"ball","r":0.0117,"color":12173022,"at":[0.02,0.2468,0.0715],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0117,"color":12173022,"at":[0.0683,0.2424,-0.0527],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0117,"color":12173022,"at":[-0.0512,0.2391,0.0063],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0117,"color":12173022,"at":[0.0767,0.2444,0.0435],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0117,"color":12173022,"at":[0.0075,0.2463,-0.0704],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"tube","path":[[0.13,-0.02,0.05],[0.139,0.0715,0.05],[0.16,0.13,0.05]],"r":[0.0187,0.0128,0.016],"seg":7,"color":9275256,"smooth":true,"surface":"plain","vary":0.08},
+  {"op":"lathe","profile":[[0.02,0.118],[0.0736,0.114],[0.08,0.1196],[0.0744,0.1364],[0.0496,0.1588],[0.016,0.1676],[0,0.1684]],"seg":12,"color":6449812,"smooth":true,"surface":"plain","vary":0.05,"at":[0.16,0,0.05],"glow":0.14},
+  {"op":"lathe","profile":[[0,0.12],[0.0688,0.1164]],"seg":12,"color":9411540,"smooth":true,"surface":"plain","vary":0.05,"at":[0.16,0,0.05],"glow":0.8},
+  {"op":"ball","r":0.0072,"color":12173022,"at":[0.2005,0.1588,0.0672],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0072,"color":12173022,"at":[0.1417,0.1561,0.01],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0072,"color":12173022,"at":[0.1464,0.1541,0.0919],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0072,"color":12173022,"at":[0.1983,0.1573,0.0283],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5},
+  {"op":"ball","r":0.0072,"color":12173022,"at":[0.1171,0.1585,0.0402],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.5}
+]

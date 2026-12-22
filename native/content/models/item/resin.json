@@ -1,0 +1,6 @@
+[
+  {"op":"ball","r":0.1,"color":11035678,"at":[0,0.09,0],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"glass","size":[1.05,0.95,1],"glow":0.25},
+  {"op":"ball","r":0.065,"color":12088100,"at":[0.11,0.055,0.04],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"glass","glow":0.3,"size":[1.1,0.9,0.95]},
+  {"op":"ball","r":0.045,"color":9786650,"at":[-0.08,0.04,0.08],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"glass","glow":0.25,"seed":5},
+  {"op":"tube","path":[[-0.14,0.02,-0.04],[0,0.03,-0.09],[0.15,0.02,-0.03]],"r":[0.018,0.026,0.012],"seg":6,"color":5522490,"smooth":true,"surface":"bark","vary":0.08}
+]

@@ -1,0 +1,158 @@
+//! Loads `content/*.json`. Edited files are picked up while the game runs.
+use crate::{body::Body, shape::Prim};
+use glam::Vec3;
+use indexmap::IndexMap;
+use serde::{Deserialize, de::DeserializeOwned};
+use std::{collections::HashMap, path::{Path, PathBuf}, time::SystemTime};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropDef {
+    /// Seconds until a gathered prop returns.
+    #[serde(default)]
+    pub regrow: f32,
+    /// [Korean, English]
+    pub name: [String; 2],
+    #[serde(default)]
+    pub hp: f32,
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub tier: i32,
+    #[serde(default)]
+    pub radius: f32,
+    /// Trunk length; present only on things that topple.
+    pub tree: Option<f32>,
+    #[serde(default)]
+    pub clump: bool,
+    pub max_slope: Option<f64>,
+    #[serde(default)]
+    pub drops: HashMap<String, [u32; 2]>,
+    #[serde(default)]
+    pub gather: HashMap<String, u32>,
+    pub light: Option<Vec3>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Food { pub hp: f32, pub stamina: f32, pub heal: f32, /// Seconds it lasts.
+    pub time: f32 }
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Weapon {
+    pub damage: f32, pub speed: f32, #[serde(default)] pub reach: f32, pub stamina: f32,
+    /// How hard it shoves.
+    #[serde(default = "shove")] pub knock: f32,
+    /// Stabs: a narrow hit instead of a sweep.
+    #[serde(default)] pub thrust: bool,
+}
+fn shove() -> f32 { 1.0 }
+#[derive(Clone, Debug, Deserialize)]
+pub struct Tool { pub kind: String, pub tier: i32 }
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ItemDef {
+    /// [Korean, English]
+    pub name: [String; 2],
+    pub desc: Option<[String; 2]>,
+    #[serde(default = "one")]
+    pub stack: u32,
+    pub recipe: Option<IndexMap<String, u32>>,
+    #[serde(default = "one")]
+    pub yields: u32,
+    pub station: Option<String>,
+    pub food: Option<Food>,
+    pub weapon: Option<Weapon>,
+    /// A bow's arrows: the item it shoots. Hold to draw, let go to shoot.
+    pub ammo: Option<String>,
+    pub tool: Option<Tool>,
+    /// "hand" or "off"
+    pub equip: Option<String>,
+    pub block: Option<f32>,
+    /// Holding it switches to building.
+    #[serde(default)]
+    pub builder: bool,
+    /// Used at the Tolling Ring, it wakes this creature.
+    pub summons: Option<String>,
+    /// Carrying it lets you glide.
+    #[serde(default)]
+    pub glide: bool,
+}
+fn one() -> u32 { 1 }
+
+/// Rules of a building piece; its look is models/piece/<id>.json. Origin = bottom centre, +Z = front, grid unit 2 m.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PieceDef {
+    pub name: [String; 2], pub cost: IndexMap<String, u32>, pub hp: f32,
+    /// Share of support kept when another piece carries this one.
+    #[serde(default = "span")] pub span: f32,
+    /// Points that click onto the snap points of other pieces.
+    #[serde(default)] pub snaps: Vec<Vec3>,
+    /// Collision [centre x, y, z, width, height, depth].
+    pub boxes: Vec<[f32; 6]>,
+    /// Walkable slope from the front (first height) to the back (second).
+    pub ramp: Option<[f32; 2]>,
+    /// Furniture: stands on something and carries nothing.
+    #[serde(default)] pub grounded: bool,
+    pub station: Option<String>, pub near: Option<String>,
+    /// "door", "bed" or "chest"
+    #[serde(rename = "use")] pub action: Option<String>,
+    #[serde(rename = "doorBox")] pub door_box: Option<[f32; 6]>,
+    /// Hinge of the door leaf (models/piece/<id>-leaf.json).
+    pub leaf: Option<Vec3>,
+    #[serde(default)] pub cover: bool, #[serde(default)] pub fire: bool, #[serde(default)] pub lamp: bool,
+}
+fn span() -> f32 { 0.8 }
+
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub items: IndexMap<String, ItemDef>,
+    pub stations: HashMap<String, [String; 2]>,
+    pub pieces: IndexMap<String, PieceDef>,
+    /// Characters and creatures by name; "keeper" is the player.
+    pub bodies: HashMap<String, Body>,
+    pub creatures: IndexMap<String, crate::creatures::CreatureDef>,
+    pub props: HashMap<String, PropDef>,
+    pub spawns: HashMap<String, Vec<(String, f64)>>,
+    pub models: HashMap<String, Vec<Prim>>,
+}
+
+impl Content {
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        fn read<T: DeserializeOwned>(dir: &Path, file: &str) -> Result<T, String> {
+            let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
+            serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))
+        }
+        /// Every .json file of a folder, keyed by file name.
+        fn folder<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<HashMap<String, T>, String> {
+            let files = std::fs::read_dir(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            files.filter_map(|f| f.ok()?.file_name().into_string().ok()?.strip_suffix(".json").map(str::to_owned)).map(|id| Ok((id.clone(), read(dir, &format!("{name}/{id}.json"))?))).collect()
+        }
+        let c = Self { items: read(dir, "items.json")?, stations: read(dir, "stations.json")?, pieces: read(dir, "pieces.json")?, bodies: folder(dir, "bodies")?, creatures: read(dir, "creatures.json")?, props: read(dir, "props.json")?, spawns: read(dir, "spawns.json")?, models: ["prop", "item", "piece"].into_iter().map(|kind| Ok(folder::<Vec<Prim>>(dir, &format!("models/{kind}"))?.into_iter().map(move |(id, m)| (format!("{kind}/{id}"), m)))).collect::<Result<Vec<_>, String>>()?.into_iter().flatten().collect() };
+        for (biome, list) in &c.spawns { for (id, _) in list {
+            if !c.props.contains_key(id) { return Err(format!("spawns.json: {biome} names unknown prop \"{id}\"")); }
+        } }
+        if !c.bodies.contains_key("keeper") { return Err("bodies/keeper.json is missing".into()); }
+        for (name, b) in &c.bodies { b.validate().map_err(|e| format!("bodies/{name}.json: {e}"))?; }
+        for (id, d) in &c.creatures {
+            if !c.bodies.contains_key(id) { return Err(format!("bodies/{id}.json is missing")); }
+            for i in d.drops.keys() { if !c.items.contains_key(i) { return Err(format!("creatures.json: {id} drops unknown item \"{i}\"")); } }
+            for w in d.attacks.iter().filter_map(|a| a.what.as_ref()) { if !c.creatures.contains_key(w) { return Err(format!("creatures.json: {id} summons unknown creature \"{w}\"")); } }
+        }
+        for (id, d) in &c.pieces {
+            if !c.models.contains_key(&format!("piece/{id}")) || (d.leaf.is_some() && !c.models.contains_key(&format!("piece/{id}-leaf"))) { return Err(format!("models/piece/{id}.json is missing")); }
+            for i in d.cost.keys() { if !c.items.contains_key(i) { return Err(format!("pieces.json: {id} needs unknown item \"{i}\"")); } }
+        }
+        for (id, d) in &c.items {
+            if !c.models.contains_key(&format!("item/{id}")) { return Err(format!("models/item/{id}.json is missing")); }
+            if let Some(w) = d.summons.as_ref().filter(|w| !c.creatures.contains_key(*w)) { return Err(format!("items.json: {id} summons unknown creature \"{w}\"")); }
+            for i in d.recipe.iter().flat_map(|r| r.keys()).chain(&d.ammo) { if !c.items.contains_key(i) { return Err(format!("items.json: {id} needs unknown item \"{i}\"")); } }
+        }
+        for id in c.props.keys() { if !c.models.contains_key(&format!("prop/{id}")) { return Err(format!("models/prop/{id}.json is missing")); } }
+        for d in c.pieces.values() { for s in d.station.iter().chain(&d.near) { if !c.stations.contains_key(s) { return Err(format!("pieces.json: unknown station \"{s}\"")); } } }
+        for d in c.items.values() { if let Some(s) = &d.station && !c.stations.contains_key(s) { return Err(format!("items.json: unknown station \"{s}\"")); } }
+        Ok(c)
+    }
+}
+
+/// Newest modification time in the content directory; compare to detect edits.
+pub fn stamp(dir: &PathBuf) -> Option<SystemTime> {
+    std::fs::read_dir(dir).ok()?.filter_map(|e| { let e = e.ok()?; if e.file_type().ok()?.is_dir() { stamp(&e.path()) } else { e.metadata().ok()?.modified().ok() } }).max()
+}

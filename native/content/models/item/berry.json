@@ -1,0 +1,19 @@
+[
+  {"op":"ball","r":0.058,"color":11749930,"at":[0,0.07,0.03],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.14,"seed":0},
+  {"op":"ball","r":0.012,"color":3811360,"at":[0,0.126,0.03],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain"},
+  {"op":"ball","r":0.058,"color":10500646,"at":[0.09,0.06,-0.01],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.14,"seed":1},
+  {"op":"ball","r":0.012,"color":3811360,"at":[0.09,0.116,-0.01],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain"},
+  {"op":"ball","r":0.058,"color":11749930,"at":[-0.08,0.06,0],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.14,"seed":2},
+  {"op":"ball","r":0.012,"color":3811360,"at":[-0.08,0.116,0],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain"},
+  {"op":"ball","r":0.058,"color":10500646,"at":[0.03,0.06,-0.09],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.14,"seed":3},
+  {"op":"ball","r":0.012,"color":3811360,"at":[0.03,0.116,-0.09],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain"},
+  {"op":"ball","r":0.058,"color":11749930,"at":[0.02,0.15,-0.01],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.14,"seed":4},
+  {"op":"ball","r":0.012,"color":3811360,"at":[0.02,0.206,-0.01],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain"},
+  {"op":"ball","r":0.058,"color":10500646,"at":[-0.045,0.06,0.095],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain","glow":0.14,"seed":5},
+  {"op":"ball","r":0.012,"color":3811360,"at":[-0.045,0.116,0.095],"rings":3,"seg":5,"jitter":0,"smooth":true,"vary":0.05,"surface":"plain"},
+  {"op":"tube","path":[[0.02,0.19,-0.01],[0.03,0.26,0.01],[0.06,0.3,0.02]],"r":[0.008,0.007,0.005],"seg":5,"color":5522490,"smooth":true,"surface":"bark","vary":0.08},
+  {"op":"tri","a":[0.03,0.25,0],"b":[-0.02,0.27,0.07],"c":[-0.11,0.25,0.02],"color":4872760,"surface":"plain"},
+  {"op":"tri","a":[0.03,0.25,0],"b":[-0.11,0.25,0.02],"c":[-0.02,0.27,0.07],"color":4872760,"surface":"plain"},
+  {"op":"tri","a":[0.03,0.25,0],"b":[0.08,0.27,0.07],"c":[0.17,0.25,0.02],"color":4872760,"surface":"plain"},
+  {"op":"tri","a":[0.03,0.25,0],"b":[0.17,0.25,0.02],"c":[0.08,0.27,0.07],"color":4872760,"surface":"plain"}
+]

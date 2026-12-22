@@ -1,0 +1,12 @@
+{
+  "name": "openheim",
+  "version": "0.1.0",
+  "description": "An open-source survival-crafting game on its own tiny WebGL2 engine. Anyone can change anything by PR.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node --test \"tests/*.test.js\""
+  },
+  "engines": { "node": ">=20" }
+}

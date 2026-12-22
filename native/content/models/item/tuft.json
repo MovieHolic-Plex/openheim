@@ -1,0 +1,15 @@
+[
+  {"op":"ball","r":0.0725,"color":10919564,"at":[0,0.09,0],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.9178,0.8959]},
+  {"op":"ball","r":0.0583,"color":10196099,"at":[0.0628,0.134,-0.0686],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.8623,1.0089]},
+  {"op":"ball","r":0.0606,"color":10196356,"at":[-0.1106,0.178,0.0097],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.9855,0.9955]},
+  {"op":"ball","r":0.0688,"color":9998977,"at":[0.0595,0.112,0.0456],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.973,1.0804]},
+  {"op":"ball","r":0.0699,"color":10854028,"at":[-0.0162,0.156,-0.0916],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.8256,0.9679]},
+  {"op":"ball","r":0.0515,"color":9472634,"at":[-0.0596,0.09,0.0937],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.9448,0.948]},
+  {"op":"ball","r":0.0696,"color":9933184,"at":[0.0724,0.134,-0.0195],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.8429,1.0147]},
+  {"op":"ball","r":0.071,"color":9340792,"at":[-0.0825,0.178,-0.0428],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.8049,0.8803]},
+  {"op":"ball","r":0.0553,"color":10788235,"at":[0.0381,0.112,0.1043],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.9504,0.9183]},
+  {"op":"ball","r":0.0743,"color":9801342,"at":[0.0286,0.156,-0.0693],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.9802,1.0928]},
+  {"op":"ball","r":0.0564,"color":9867135,"at":[-0.0842,0.09,0.0394],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.802,0.8716]},
+  {"op":"ball","r":0.069,"color":11314578,"at":[0.1059,0.134,0.0332],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.9444,0.9527]},
+  {"op":"ball","r":0.0579,"color":9801598,"at":[-0.0376,0.178,-0.0649],"rings":8,"seg":11,"jitter":0,"smooth":true,"vary":0.05,"surface":"cloth","size":[1,0.894,1.0466]}
+]
