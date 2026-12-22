@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Openheim</title>
+<meta name="description" content="누구나 PR로 무엇이든 바꿀 수 있는 오픈소스 생존 제작 게임. An open-source survival-crafting game anyone can change.">
+<meta property="og:title" content="Openheim">
+<meta property="og:description" content="누구나 PR로 무엇이든 바꿀 수 있는 오픈소스 생존 제작 게임">
+<meta property="og:image" content="https://openheim.online/images/house.png">
+<meta property="og:url" content="https://openheim.online/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://openheim.online/">
+<link rel="icon" href="icon.svg">
+<style>
+:root { --ink: #1b1b2b; --paper: #fbead0; --lamp: #ffcf86; --coral: #ee6b45; --side: max(24px, calc(50vw - 540px)); }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--ink); color: var(--paper); font: 17px/1.65 Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; word-break: keep-all; }
+a { color: var(--lamp); }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--lamp); outline-offset: 3px; }
+header { min-height: min(92vh, 860px); display: flex; flex-direction: column; justify-content: flex-end; padding: 96px var(--side) 56px; background: linear-gradient(#1b1b2b55, #1b1b2b00 25%, #1b1b2b00 35%, #1b1b2bdd 75%, #1b1b2b), url(images/house.png) center 40% / cover; }
+#lang { position: absolute; top: 24px; right: var(--side); padding: 8px 14px; font: inherit; font-size: 15px; color: var(--paper); background: #1b1b2bcc; border: 0; border-radius: 8px; cursor: pointer; }
+h1 { font-size: clamp(46px, 9vw, 92px); line-height: 1; letter-spacing: .02em; color: var(--lamp); }
+header p { max-width: 34em; margin: 16px 0 28px; font-size: 20px; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; }
+.main { padding: 14px 26px; font-size: 19px; font-weight: 700; color: var(--ink); background: var(--coral); border-radius: 10px; text-decoration: none; }
+.main:hover { background: var(--lamp); }
+main { padding: 56px var(--side) 24px; }
+h2 { margin: 0 0 14px; font-size: 26px; color: var(--lamp); }
+section { margin-bottom: 56px; max-width: 42em; }
+section.wide { max-width: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 20px; }
+img { display: block; width: 100%; height: auto; border-radius: 10px; }
+ol { padding-left: 1.3em; }
+li { margin-bottom: 8px; }
+code { padding: 2px 7px; background: #ffffff14; border-radius: 5px; font-size: .93em; }
+small { opacity: .8; font-size: 15px; }
+[lang=en] .ko, [lang=ko] .en { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <button id="lang" type="button"><span class="ko">English</span><span class="en">한국어</span></button>
+  <h1>OPENHEIM</h1>
+  <p class="ko">등대가 모두 꺼진 군도에서 채집하고, 짓고, 싸우는 생존 제작 게임. 오픈소스라서 누구나 무엇이든 바꿀 수 있습니다.</p>
+  <p class="en">Gather, build and fight on islands where every lighthouse has gone dark. Open source, so anyone can change anything.</p>
+  <div class="get">
+    <a class="main" id="download" href="https://github.com/MovieHolic-Plex/openheim/releases/tag/latest-build"><span class="ko">내려받기</span><span class="en">Download</span></a>
+    <span><a href="https://github.com/MovieHolic-Plex/openheim/releases/download/latest-build/openheim-windows.zip">Windows</a> · <a href="https://github.com/MovieHolic-Plex/openheim/releases/download/latest-build/openheim-macos.tar.gz">macOS</a> · <a href="https://github.com/MovieHolic-Plex/openheim/releases/download/latest-build/openheim-linux.tar.gz">Linux</a> · <a href="https://github.com/MovieHolic-Plex/openheim">GitHub</a></span>
+  </div>
+</header>
+<main>
+  <section>
+    <h2><span class="ko">함께 하기</span><span class="en">Play together</span></h2>
+    <ol class="ko"><li>내려받아 압축을 풀고 <code>openheim</code>을 실행합니다.</li><li>이름을 적고 <strong>공식 서버</strong>를 누릅니다. 최대 10명이 한 세계에서 삽니다.</li><li>Enter로 대화하고, <code>/trust 이름</code>으로 친구와 함께 짓습니다.</li></ol>
+    <ol class="en"><li>Download, unpack and run <code>openheim</code>.</li><li>Enter a name and pick the <strong>official server</strong>. Up to ten people share one world.</li><li>Press Enter to talk, and use <code>/trust NAME</code> to build with a friend.</li></ol>
+    <small class="ko">브라우저가 아니라 내려받아 하는 게임입니다. 서명이 없어 처음 실행할 때 경고가 나올 수 있습니다.</small>
+    <small class="en">The game runs on your computer, not in the browser. It is unsigned, so your system may warn you the first time.</small>
+  </section>
+  <section class="wide"><img src="images/forest.png" width="1280" height="720" loading="lazy" alt="호박숲 / The amber woods"><img src="images/boss.png" width="1280" height="720" loading="lazy" alt="늙은 종지기 / The old toller"></section>
+  <section>
+    <h2><span class="ko">직접 바꾸기</span><span class="en">Change it</span></h2>
+    <p class="ko">아이템과 생물은 JSON으로, 엔진은 Rust로 고칩니다. 머지되면 잠시 뒤 공식 서버와 내려받기에 반영됩니다. <a href="https://github.com/MovieHolic-Plex/openheim/blob/main/CONTRIBUTING.md">기여 안내</a></p>
+    <p class="en">Items and creatures are JSON, the engine is Rust. Merged changes soon reach the official server and the downloads. <a href="https://github.com/MovieHolic-Plex/openheim/blob/main/CONTRIBUTING.md">How to contribute</a></p>
+  </section>
+</main>
+<script>
+const root = document.documentElement;
+root.lang = navigator.language.startsWith("ko") ? "ko" : "en";
+document.getElementById("lang").onclick = () => { root.lang = root.lang === "ko" ? "en" : "ko"; };
+const agent = navigator.userAgent;
+const os = /Windows/.test(agent) ? "Windows" : /Macintosh/.test(agent) ? "macOS" : /Linux/.test(agent) && !/Android/.test(agent) ? "Linux" : null;
+const own = [...document.querySelectorAll(".get span a")].find(a => a.textContent === os);
+if (own) { const main = document.getElementById("download"); main.href = own.href; main.append(` (${os})`); }
+</script>
+</body>
+</html>
