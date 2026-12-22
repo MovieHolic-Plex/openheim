@@ -11,8 +11,9 @@ Anything in the game is fair game for a PR. AI-assisted work is welcome.
 | --- | --- |
 | 아이템, 음식, 무기, 제작법 | `content/items.json` |
 | 건축 조각의 재료와 규칙 | `content/pieces.json` |
-| 생물과 보스의 수치, 공격 | `content/creatures.json` |
+| 생물과 보스의 수치와 공격, 나그네의 말과 거래 | `content/creatures.json` |
 | 나무, 바위, 채집물과 출현 확률 | `content/props.json`, `content/spawns.json` |
+| 지역마다 삽으로 나오는 것 | `content/digs.json` |
 | 모델 | `content/models/`, `content/bodies/` (그림 규칙은 [ART.md](native/ART.md)) |
 | 게임 규칙 | `core/src/` (창과 GPU를 모릅니다) |
 | 멀티플레이와 서버 | `net/src/` |
@@ -22,10 +23,10 @@ Anything in the game is fair game for a PR. AI-assisted work is welcome.
 
 ## 예: 새 음식 하나
 
-`content/items.json`에 한 줄을 더하고, `content/models/item/skewer.json`에 모양을 넣으면 끝입니다.
+`content/items.json`에 한 줄을 더하고, `content/models/item/mooncapskewer.json`에 모양을 넣으면 끝입니다.
 
 ```json
-"skewer": {"name":["버섯 꼬치","Mooncap skewer"],"stack":20,"recipe":{"mooncap":2,"wood":1},"station":"hearth","food":{"hp":24,"stamina":26,"heal":2,"time":600}}
+"mooncapskewer": {"name":["버섯 꼬치","Mooncap skewer"],"stack":20,"recipe":{"mooncap":2,"wood":1},"station":"hearth","food":{"hp":24,"stamina":26,"heal":2,"time":600}}
 ```
 
 ## 머지되면 / After a merge

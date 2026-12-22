@@ -2,7 +2,7 @@
 //!   openheim                 play
 //!   openheim --join ADDRESS   join a server right away
 //!   openheim --new           keep the saved world as world.oldN.json and start over
-//!   openheim --shots DIR     render a scripted playthrough to PNG files (no window); add "combat" for only the creatures, "together [ADDRESS]" for several players on a server
+//!   openheim --shots DIR     render a scripted playthrough to PNG files (no window); add "combat" for only the creatures, "wilds" for the far regions, "together [ADDRESS]" for several players on a server
 //!   openheim --model ID FILE render one asset from four sides plus a close-up, e.g. prop/boulder, item/axe, piece/wall, body/keeper
 //!   openheim --bench [VIEW]  time 600 off-screen frames at VIEW chunks of distance (default 5)
 mod audio;
@@ -51,7 +51,7 @@ fn main() -> Result<(), String> {
     use std::path::Path;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--shots") => { let dir = Path::new(args.get(1).ok_or("--shots needs a directory")?); match args.get(2).map(String::as_str) { Some("combat") => Headless::new(5)?.fights(dir), Some("together") => Headless::new(5)?.together(dir, args.get(3).map(String::as_str)), _ => Headless::new(5)?.shots(dir) } }
+        Some("--shots") => { let dir = Path::new(args.get(1).ok_or("--shots needs a directory")?); match args.get(2).map(String::as_str) { Some("wilds") => Headless::new(5)?.wilds(dir), Some("combat") => Headless::new(5)?.fights(dir), Some("together") => Headless::new(5)?.together(dir, args.get(3).map(String::as_str)), _ => Headless::new(5)?.shots(dir) } }
         Some("--model") => { let (id, file) = args.get(1).zip(args.get(2)).ok_or("--model needs an id and a file")?; Headless::new(1)?.model(id, Path::new(file)) }
         Some("--bench") => { let view = args.get(1).map_or(Ok(5), |v| v.parse()).map_err(|e| format!("--bench: {e}"))?; Headless::new(view)?.bench(args.get(2).is_some_and(|a| a == "fight")); Ok(()) }
         Some(other) if other != "--new" && other != "--join" => Err(format!("unknown option {other}")),

@@ -1,6 +1,6 @@
 //! HUD, pack and crafting. Reads the simulation and calls its public actions; keeps no game state of its own.
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use openheim_core::{content::ItemDef, creatures::Temper, inventory::{HOTBAR, SLOTS}, sim::*};
+use openheim_core::{content::ItemDef, creatures::Temper, inventory::{HOTBAR, SLOTS}, sim::*, terrain::Biome};
 use std::{collections::HashMap, f32::consts::{PI, TAU}};
 
 pub const INK: Color32 = Color32::from_rgb(24, 23, 36);
@@ -19,6 +19,10 @@ pub struct Hud {
     pub open: bool,
     /// Choosing a building piece.
     pub menu: bool,
+    /// Talking to a traveller; seconds the conversation has been over, since a server answers late.
+    pub talking: bool, silence: f32,
+    /// The region the player is in, and its name while it is shown.
+    region: Option<Biome>, title: f32,
     pub chat: crate::chat::Chat,
     chosen: Option<String>,
     gains: Vec<(String, u32, f32)>, toast: Option<(String, f32)>, wood_seen: bool, felled: bool, hurt: f32, tired: f32,
@@ -59,14 +63,14 @@ impl Hud {
             s.visuals.widgets.hovered.weak_bg_fill = dim(LAMP, 0.22);
             s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, LAMP);
         });
-        Self { ctx, icons: HashMap::new(), lang: 0, open: false, menu: false, chat: Default::default(), chosen: None, gains: vec![], toast: None, wood_seen: false, felled: false, hurt: 0.0, tired: 0.0, hits: vec![], boss_trail: 0.0 }
+        Self { ctx, icons: HashMap::new(), lang: 0, open: false, menu: false, talking: false, silence: 0.0, region: None, title: 0.0, chat: Default::default(), chosen: None, gains: vec![], toast: None, wood_seen: false, felled: false, hurt: 0.0, tired: 0.0, hits: vec![], boss_trail: 0.0 }
     }
 
     fn say(&self, ko: &str, en: &str) -> String { if self.lang == 0 { ko } else { en }.to_owned() }
 
     /// Is a panel open that needs the mouse?
-    pub fn busy(&self) -> bool { self.open || self.menu || self.chat.open }
-    pub fn close(&mut self, sim: &mut Sim) { self.open = false; self.menu = false; self.chat.open = false; sim.close_chest(); }
+    pub fn busy(&self) -> bool { self.open || self.menu || self.talking || self.chat.open }
+    pub fn close(&mut self, sim: &mut Sim) { self.open = false; self.menu = false; self.talking = false; self.chat.open = false; sim.close_chest(); }
 
     fn refusal(&self, sim: &Sim, r: &Refusal) -> String {
         match r {
@@ -74,6 +78,7 @@ impl Hud {
             Refusal::NoMaterials => self.say("재료가 부족하다", "Not enough materials"),
             Refusal::TooFar => self.say("너무 멀다", "Too far away"),
             Refusal::Unsupported => self.say("받쳐 줄 것이 없다", "Nothing holds it up"),
+            Refusal::Sacred => self.say("이곳의 땅은 팔 수 없다", "This ground cannot be dug"),
             Refusal::Occupied => self.say("이미 자리가 찼다", "Something is already there"),
             Refusal::NotYours => self.say("다른 사람이 지은 곳이다. 지은 사람이 /trust로 허락할 수 있다", "Someone else built here. They can let you with /trust"),
         }
@@ -88,6 +93,7 @@ impl Hud {
                 Event::HitCreature { at, amount } => { let side = (self.hits.len() as f32 * 2.4 + sim.time * 7.0).sin(); self.hits.push((*at, *amount, sim.time, side)); continue; }
                 Event::TreeLanded { .. } => { self.felled = true; continue; }
                 Event::WrongTool { tool } if tool == "pick" => self.say("곡괭이가 필요하다", "You need a pick"),
+                Event::WrongTool { tool } if tool == "shovel" => self.say("삽이 필요하다", "You need a shovel"),
                 Event::WrongTool { .. } => self.say("도끼가 필요하다", "You need an axe"),
                 Event::Full => self.say("배가 부르다", "Too full for that"),
                 Event::NoRoom => self.say("가방이 가득 찼다", "Your pack is full"),
@@ -98,6 +104,11 @@ impl Hud {
                 Event::LieDown => self.say("모두 누우면 아침이 온다", "Morning comes once everyone is in bed"),
                 Event::Slept => self.say("푹 잤다. 새 아침이다", "You slept well. A new morning"),
                 Event::Died => { self.hurt = 1.0; self.say("쓰러졌다가 정신을 차렸다", "You collapsed, and came to") }
+                Event::OpenTalk => { (self.talking, self.silence, self.open, self.menu, self.chat.open) = (true, 0.0, false, false, false); continue; }
+                Event::Traded { item } => { let n = sim.trader().and_then(|(_, d)| d.trades.iter().find(|t| &t.get.0 == item)).map_or(1, |t| t.get.1); self.gains.push((item.clone(), n, 2.6)); continue; }
+                Event::Marked => self.say("나침반에 묻힌 자리가 표시되었다. 삽을 챙기자", "The buried spot is on your compass. Bring a shovel"),
+                Event::Cold => self.say("몸이 얼어 간다. 불을 쬐거나 두꺼운 옷을 챙겨야 한다", "You are freezing. Find a fire or something warm to wear"),
+                Event::Dug { .. } | Event::Blast { .. } | Event::Split { .. } | Event::Smashed { .. } | Event::Spat { .. } => continue,
                 Event::OpenChest | Event::OpenCraft => { self.open = true; self.menu = false; self.chat.open = false; continue; }
                 Event::Chop { .. } | Event::Gathered { .. } | Event::Ate | Event::Built { .. } | Event::Dismantled { .. } | Event::Killed { .. } | Event::Swung | Event::Shot | Event::Blocked { .. } | Event::Bell { .. } | Event::Stomp { .. } => continue,
                 Event::Arrived(name) => if self.lang == 0 { format!("{name} 님이 왔다") } else { format!("{name} joined") },
@@ -131,6 +142,9 @@ impl Hud {
         self.names(ui, sim, view, r);
         self.combat(ui, sim, view, r, dt);
         self.vitals(ui, sim, r);
+        self.place(ui, sim, r, dt);
+        self.silence = if sim.talk.is_some() { 0.0 } else { self.silence + dt };
+        if self.talking && self.silence > 0.6 { self.talking = false; }
         self.compass(ui, sim, view, r);
         self.goal(ui, sim, r);
         self.messages(ui, sim, view, r);
@@ -138,10 +152,63 @@ impl Hud {
         for i in 0..HOTBAR { let at = Rect::from_min_size(pos2(r.center().x - slots / 2.0 + i as f32 * 56.0, r.bottom() - 68.0), Vec2::splat(50.0)); if self.slot(ui, sim, i, at, "hot").clicked() { sim.use_slot(i); } }
         if self.menu && !sim.is_building() { self.menu = false; }
         if view.online.is_some() && !self.open && !self.menu { let lang = self.lang; self.chat.draw(ui, lang, r); }
-        if self.open { self.pack(ui, sim, r); } else if self.menu { self.pieces(ui, sim, r); } else if sim.is_building() { self.build_bar(ui, sim, r); }
+        if self.talking { self.talk(ui, sim, r); } else if self.open { self.pack(ui, sim, r); } else if self.menu { self.pieces(ui, sim, r); } else if sim.is_building() { self.build_bar(ui, sim, r); } else if sim.is_digging() { let n = sim.bag.count("soil"); let text = if self.lang == 0 { format!("클릭 파기 · 우클릭 메우기(흙 {n}) · Shift+클릭 고르기") } else { format!("Click digs · Right fills ({n} soil) · Shift+click levels") }; self.pill(ui, pos2(r.center().x, r.bottom() - 96.0), None, &text, 0.9); }
     }
 
     // ------------------------------------------------ pieces of the HUD
+
+    /// The name of a region when the player walks into it, and how cold it is.
+    fn place(&mut self, ui: &Ui, sim: &Sim, r: Rect, dt: f32) {
+        let here = sim.here(sim.player.pos);
+        if self.region != Some(here) { self.title = if self.region.is_some() && here != Biome::Shore { 4.0 } else { 0.0 }; if here != Biome::Shore { self.region = Some(here); } }
+        self.title = (self.title - dt).max(0.0);
+        if self.title > 0.0 {
+            let name = match self.region { Some(Biome::Fen) => ["안개늪", "Mistfen"], Some(Biome::Rime) => ["서리마루", "Rimefell"], Some(Biome::Ash) => ["잿불벌", "Emberwaste"], Some(Biome::Amberwood) => ["호박숲", "Amberwood"], Some(Biome::Highland) => ["하늘고원", "Skyglass heights"], _ => ["종버들 들판", "Bellwillow meadow"] };
+            self.text(ui, pos2(r.center().x, r.top() + r.height() * 0.24), Align2::CENTER_CENTER, name[self.lang], 38.0, dim(LAMP, (self.title.min(4.0 - self.title) * 1.4).clamp(0.0, 1.0)));
+        }
+        let chill = sim.player.chill;
+        if chill > 0.08 {
+            let ice = Color32::from_rgb(150, 200, 235);
+            if chill > 0.5 { vignette(ui.painter(), r, dim(ice, (chill - 0.5) * 0.55), r.height() * 0.2); }
+            let c = pos2(r.left() + 43.0, r.bottom() - 138.0);
+            ui.painter().circle_filled(c, 15.0, dim(INK, 0.75));
+            for i in 0..3 { let a = i as f32 * PI / 3.0; let d = vec2(a.cos(), a.sin()) * 8.0; ui.painter().line_segment([c - d, c + d], Stroke::new(2.0, ice)); }
+            ui.painter().add(Shape::line((0..=32).map(|k| { let a = k as f32 / 32.0 * TAU * chill - PI / 2.0; c + vec2(a.cos(), a.sin()) * 13.5 }).collect(), Stroke::new(3.0, ice)));
+            self.text(ui, c + vec2(24.0, 0.0), Align2::LEFT_CENTER, &if chill >= 1.0 { self.say("얼어붙는 중", "Freezing") } else { self.say("추위", "Cold") }, 13.0, ice);
+        }
+    }
+
+    /// A traveller's words and what they trade.
+    fn talk(&mut self, ui: &mut Ui, sim: &mut Sim, r: Rect) {
+        let Some((c, d)) = sim.trader().map(|(c, d)| (c.clone(), d.clone())) else { return };
+        let size = vec2(560.0, 126.0 + d.trades.len() as f32 * 54.0);
+        let panel = Rect::from_center_size(r.center() + vec2(0.0, 30.0), size);
+        ui.painter().rect(panel, 14.0, Color32::from_rgba_unmultiplied(27, 27, 43, 244), Stroke::new(1.0, dim(LAMP, 0.3)), StrokeKind::Inside);
+        self.text(ui, panel.min + vec2(26.0, 32.0), Align2::LEFT_CENTER, &d.name[self.lang], 20.0, LAMP);
+        // Something else to say every little while.
+        if !d.lines.is_empty() { let i = ((sim.time / 14.0) as usize + c.seed as usize) % d.lines.len(); self.text(ui, panel.min + vec2(26.0, 64.0), Align2::LEFT_CENTER, &d.lines[i][self.lang], 15.0, PAPER); }
+        for (i, t) in d.trades.iter().enumerate() {
+            let row = Rect::from_min_size(panel.min + vec2(26.0, 92.0 + i as f32 * 54.0), vec2(size.x - 52.0, 46.0));
+            let hit = ui.interact(row, ui.id().with(("trade", i)), Sense::click());
+            let ready = sim.bag.has(&t.give);
+            ui.painter().rect_filled(row, 8.0, if hit.hovered() && ready { dim(LAMP, 0.22) } else { Color32::from_white_alpha(12) });
+            let mut x = row.left() + 26.0;
+            for (item, n) in &t.give {
+                self.icon(ui, item, Rect::from_center_size(pos2(x, row.center().y), Vec2::splat(36.0)), if ready { 1.0 } else { 0.6 });
+                self.text(ui, pos2(x + 22.0, row.center().y), Align2::LEFT_CENTER, &format!("{}/{n}", sim.bag.count(item)), 13.0, if sim.bag.count(item) >= *n { PAPER } else { CORAL });
+                x += 84.0;
+            }
+            let mid = pos2(row.left() + 250.0, row.center().y);
+            ui.painter().arrow(mid, vec2(26.0, 0.0), Stroke::new(2.0, dim(LAMP, 0.7)));
+            self.icon(ui, &t.get.0, Rect::from_center_size(mid + vec2(60.0, 0.0), Vec2::splat(38.0)), 1.0);
+            let name = &sim.content.items[&t.get.0].name[self.lang];
+            self.text(ui, mid + vec2(86.0, 0.0), Align2::LEFT_CENTER, &if t.get.1 > 1 { format!("{name} ×{}", t.get.1) } else { name.clone() }, 15.0, dim(PAPER, if ready { 1.0 } else { 0.6 }));
+            let detail = self.describe(&sim.content.items[&t.get.0]);
+            if hit.clicked() { sim.trade(i); }
+            if !detail.is_empty() { hit.on_hover_text(detail); }
+        }
+    }
+
 
     /// Who the others are, how many, and whether the line holds.
     fn names(&self, ui: &Ui, sim: &Sim, view: &View, r: Rect) {
@@ -243,11 +310,12 @@ impl Hud {
         let to = sim.terrain.ring;
         let ring = (to[0] as f32 - sim.player.pos.x).atan2(to[2] as f32 - sim.player.pos.z);
         let names = [("N", 0.0), ("E", -PI / 2.0), ("S", PI), ("W", PI / 2.0)];
-        for (name, a) in names.into_iter().chain((0..24).map(|i| ("", i as f32 * TAU / 24.0))).chain([("*", ring)]) {
+        let mark = sim.mark.map(|m| ("x", (m.x - sim.player.pos.x).atan2(m.z - sim.player.pos.z)));
+        for (name, a) in names.into_iter().chain((0..24).map(|i| ("", i as f32 * TAU / 24.0))).chain([("*", ring)]).chain(mark) {
             let d = openheim_core::math::angle_diff(a, view.cam_yaw) / 1.15;
             if d.abs() > 1.0 { continue; }
             let (at, fade) = (c + vec2(d * half, 0.0), 1.0 - d.abs().powi(3));
-            match name { "" => { paint.line_segment([at + vec2(0.0, 9.0), at + vec2(0.0, 14.0)], Stroke::new(1.0, dim(LAMP, 0.4 * fade))); } "*" => bell(paint, at, dim(LAMP, fade)), n => self.text(ui, at, Align2::CENTER_CENTER, n, 16.0, dim(PAPER, fade)) }
+            match name { "" => { paint.line_segment([at + vec2(0.0, 9.0), at + vec2(0.0, 14.0)], Stroke::new(1.0, dim(LAMP, 0.4 * fade))); } "*" => bell(paint, at, dim(LAMP, fade)), "x" => { for s in [-1.0, 1.0] { paint.line_segment([at + vec2(-6.0 * s, -6.0), at + vec2(6.0 * s, 6.0)], Stroke::new(3.0, dim(CORAL, fade))); } if let Some(m) = sim.mark { self.text(ui, at + vec2(0.0, 28.0), Align2::CENTER_CENTER, &format!("{:.0} m", m.distance(sim.player.pos)), 12.0, dim(PAPER, fade)); } } n => self.text(ui, at, Align2::CENTER_CENTER, n, 16.0, dim(PAPER, fade)) }
         }
         paint.add(Shape::convex_polygon(vec![c + vec2(-5.0, 22.0), c + vec2(5.0, 22.0), c + vec2(0.0, 15.0)], LAMP, Stroke::NONE));
         let (h, min) = ((view.day * 24.0) as u32, (view.day * 1440.0) as u32 % 60 / 10 * 10);
@@ -261,7 +329,13 @@ impl Hud {
     fn goal(&self, ui: &Ui, sim: &Sim, r: Rect) {
         let axe = sim.bag.count("axe") > 0;
         let has = |what: &str| sim.building.list.iter().any(|p| { let d = &sim.content.pieces[&p.kind]; p.kind == what || d.station.as_deref() == Some(what) });
-        let text = if self.felled && has("bed") { self.say("불을 피우고 궤짝을 채우며 집을 넓힌다", "Light a hearth, fill chests and grow the house") }
+        let kills = |item: &str| sim.bag.count(item) > 0;
+        let text = if self.felled && has("bed") && kills("beaconeye") { self.say("군도의 불을 하나씩 다시 밝힌다", "Light the isles again, one by one") }
+            else if self.felled && has("bed") && kills("lodestone") { self.say("늪의 무너진 등대 곁에서 자철석을 쓴다", "Use the lodestone beside a ruined lamp") }
+            else if self.felled && has("bed") && kills("glider") { self.say("안개늪과 서리마루, 잿불벌을 찾아 나선다", "Set out for Mistfen, Rimefell and Emberwaste") }
+            else if self.felled && has("bed") && kills("shovel") { self.say("삽으로 땅을 파고 돌무더기 곁의 보물을 찾는다", "Dig with the shovel, and look for treasure beside cairns") }
+            else if self.felled && has("bed") && sim.bag.count("skyaxe") + sim.bag.count("skyblade") + sim.bag.count("spear") > 0 { self.say("삽을 만들어 땅을 파 본다", "Craft a shovel and break some ground") }
+            else if self.felled && has("bed") { self.say("불을 피우고 궤짝을 채우며 집을 넓힌다", "Light a hearth, fill chests and grow the house") }
             else if self.felled && has("bench") { self.say("벽과 지붕을 올리고 침상을 놓는다", "Raise walls and a roof, then make a bed") }
             else if self.felled && sim.bag.count("hammer") > 0 { self.say("망치를 들고 작업대를 놓는다 (Q 목록)", "Hold the hammer and place a workbench (Q for the list)") }
             else if self.felled { self.say("나무를 모아 건축 망치를 만든다", "Gather wood and craft a builder hammer") }
@@ -293,6 +367,9 @@ impl Hud {
             Action::Door(id) => if piece(id).is_some_and(|p| p.open) { self.say("문 닫기", "Close door") } else { self.say("문 열기", "Open door") },
             Action::Chest(_) => self.say("궤짝 열기", "Open chest"),
             Action::Bed(_) => if (0.27..0.74).contains(&view.day) { self.say("여기서 깨어나기", "Wake here from now on") } else { self.say("자기", "Sleep") },
+            Action::Harvest(_, true) => self.say("거두기", "Harvest"),
+            Action::Harvest(id, false) => { let left = piece(id).map_or(0.0, |p| sim.content.pieces[&p.kind].crop.as_ref().map_or(0.0, |c| c.2 * (1.0 - sim.growth(p)))); if self.lang == 0 { format!("자라는 중 ({:.0}분)", (left / 60.0).ceil()) } else { format!("Growing ({:.0} min)", (left / 60.0).ceil()) } }
+            Action::Talk(id) => sim.creatures.iter().find(|c| c.id == id).map_or(String::new(), |c| { let n = &sim.content.creatures[&c.kind].name[self.lang]; if self.lang == 0 { format!("{n}와 이야기하기") } else { format!("Talk to {}", n.to_lowercase()) } }),
             Action::Station(id) => piece(id).map_or(String::new(), |p| sim.content.pieces[&p.kind].name[self.lang].clone()),
         });
         if let Some(text) = label { self.pill(ui, pos2(r.center().x, r.center().y + 76.0), Some("E"), &text, 1.0); }
@@ -318,7 +395,7 @@ impl Hud {
     /// Every building piece with its cost.
     fn pieces(&mut self, ui: &mut Ui, sim: &mut Sim, r: Rect) {
         ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(90));
-        const COLS: usize = 6;
+        const COLS: usize = 7;
         let (cell, gap, rows) = (vec2(138.0, 104.0), 8.0, sim.content.pieces.len().div_ceil(COLS));
         let size = vec2(COLS as f32 * (cell.x + gap) - gap + 52.0, rows as f32 * (cell.y + gap) - gap + 92.0);
         let panel = Rect::from_center_size(r.center() - vec2(0.0, 26.0), size);

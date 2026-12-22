@@ -1,11 +1,11 @@
 //! Saving and loading a world as versioned JSON. Creatures are not saved.
-use crate::{building::CHEST_SLOTS, content::Content, inventory::{HOTBAR, Inventory, SLOTS, Stack}, sim::{Drop, MEALS, Meal, Player, Sim}, terrain::PropId};
+use crate::{building::CHEST_SLOTS, content::Content, inventory::{HOTBAR, Inventory, SLOTS, Stack}, sim::{Drop, MEALS, Meal, Player, Sim}, terrain::{PropId, Spot}};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
 
 /// Raise when older games could no longer read the file correctly.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 type Slots = Vec<Option<Stack>>;
 
@@ -23,9 +23,14 @@ struct Save {
     /// Everyone who ever joined, whether playing right now or not. Since version 2.
     #[serde(default)] guests: Vec<SavedGuest>,
     #[serde(default)] trust: HashMap<String, Vec<(String, String)>>,
+    /// Raised and lowered ground in centimetres. Since version 3.
+    #[serde(default)] ground: Vec<(Spot, i16)>,
+    /// Felled trees whose stumps are still there.
+    #[serde(default)] stumps: Vec<PropId>,
+    #[serde(default)] mark: Option<Vec3>,
 }
 #[derive(Serialize, Deserialize)]
-struct SavedGuest { key: String, name: String, player: SavedPlayer, #[serde(default)] bag: Slots, #[serde(default)] selected: usize, #[serde(default)] spawn: Option<Vec3> }
+struct SavedGuest { key: String, name: String, player: SavedPlayer, #[serde(default)] bag: Slots, #[serde(default)] selected: usize, #[serde(default)] spawn: Option<Vec3>, #[serde(default)] mark: Option<Vec3> }
 #[derive(Serialize, Deserialize)]
 struct SavedPlayer { pos: Vec3, yaw: f32, hp: f32, stamina: f32, #[serde(default)] meals: Vec<SavedMeal> }
 #[derive(Serialize, Deserialize)]
@@ -33,7 +38,7 @@ struct SavedMeal { item: String, left: f32 }
 #[derive(Serialize, Deserialize)]
 struct SavedDrop { item: String, n: u32, pos: Vec3 }
 #[derive(Serialize, Deserialize)]
-struct SavedPiece { kind: String, pos: Vec3, yaw: f32, hp: f32, #[serde(default)] open: bool, #[serde(default)] store: Option<Slots>, #[serde(default)] owner: String }
+struct SavedPiece { kind: String, pos: Vec3, yaw: f32, hp: f32, #[serde(default)] open: bool, #[serde(default)] store: Option<Slots>, #[serde(default)] owner: String, #[serde(default)] born: f32 }
 /// The part every version shares.
 #[derive(Deserialize)]
 struct Header { version: u32 }
@@ -51,16 +56,20 @@ impl Save {
         // A tree still on its way down has not dropped its wood: save it standing, one blow from falling.
         let toppling: Vec<_> = sim.falling.iter().filter(|f| f.rest == 0.0).map(|f| &f.prop).collect();
         let nearly = toppling.iter().map(|t| (t.id, sim.content.props.get(&t.kind).map_or(0.0, |d| d.hp - 1.0)));
+        let ground = sim.terrain.changes();
+        // Fallen trunks are kept as the wood in them.
+        let logs = sim.logs.iter().flat_map(|l| l.loot.iter().map(|(item, n)| SavedDrop { item: item.clone(), n: *n, pos: l.pos }));
         Self {
             // Worlds without guests still open in older games.
-            version: if sim.others.is_empty() && sim.absent.is_empty() { 1 } else { VERSION }, seed: sim.seed, time: sim.time,
+            version: if !ground.is_empty() { VERSION } else if sim.others.is_empty() && sim.absent.is_empty() { 1 } else { 2 }, seed: sim.seed, time: sim.time,
             player: SavedPlayer::of(&sim.player),
-            guests: sim.others.iter().chain(&sim.absent).map(|s| SavedGuest { key: s.key.clone(), name: s.name.clone(), player: SavedPlayer::of(&s.player), bag: s.bag.slots.clone(), selected: s.selected, spawn: s.spawn }).collect(),
+            guests: sim.others.iter().chain(&sim.absent).map(|s| SavedGuest { key: s.key.clone(), name: s.name.clone(), player: SavedPlayer::of(&s.player), bag: s.bag.slots.clone(), selected: s.selected, spawn: s.spawn, mark: s.mark }).collect(),
             bag: sim.bag.slots.clone(), selected: sim.selected,
-            pieces: sim.building.list.iter().map(|p| SavedPiece { kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, open: p.open, store: p.store.as_ref().map(|s| s.slots.clone()), owner: p.owner.clone() }).collect(),
+            pieces: sim.building.list.iter().map(|p| SavedPiece { kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, open: p.open, store: p.store.as_ref().map(|s| s.slots.clone()), owner: p.owner.clone(), born: p.born }).collect(),
             gone: sim.gone.iter().filter(|id| !toppling.iter().any(|t| t.id == **id)).map(|id| (*id, sim.regrow.get(id).copied())).collect(),
             damage: sim.damage.iter().map(|(id, n)| (*id, *n)).chain(nearly).collect(),
-            drops: sim.drops.iter().map(|d| SavedDrop { item: d.item.clone(), n: d.n, pos: d.pos }).collect(),
+            drops: sim.drops.iter().map(|d| SavedDrop { item: d.item.clone(), n: d.n, pos: d.pos }).chain(logs).collect(),
+            stumps: sim.stumps.iter().filter(|id| !toppling.iter().any(|t| t.id == **id)).copied().collect(), ground, mark: sim.mark,
             spawn: sim.spawn, trust: sim.trust.clone(),
         }
     }
@@ -69,12 +78,16 @@ impl Save {
         let c = content.clone();
         let slots = |saved: Slots, len: usize| { let mut s: Slots = saved.into_iter().map(|s| s.filter(|s| s.n > 0 && c.items.contains_key(&s.item))).collect(); s.resize(len, None); Inventory { slots: s } };
         let mut sim = Sim::new(self.seed, content);
+        for (at, by) in self.ground { sim.terrain.raise(at, f32::from(by) / 100.0); }
+        sim.stumps = self.stumps.into_iter().collect();
+        sim.mark = self.mark;
         sim.time = self.time;
         self.player.put(&mut sim.player, &c);
         for g in self.guests {
             let mut seat = sim.fresh_seat(&g.key);
             g.player.put(&mut seat.player, &c);
             (seat.name, seat.bag, seat.selected, seat.spawn) = (g.name, slots(g.bag, SLOTS), g.selected.min(HOTBAR - 1), g.spawn);
+            seat.mark = g.mark;
             sim.absent.push(seat);
         }
         sim.bag = slots(self.bag, SLOTS);
@@ -84,7 +97,7 @@ impl Save {
             let mut store = s.store;
             if c.pieces.contains_key(&s.kind) {
                 let p = sim.building.restore(&c, &s.kind, s.pos, s.yaw);
-                (p.hp, p.open, p.owner) = (s.hp, s.open, s.owner);
+                (p.hp, p.open, p.owner, p.born) = (s.hp, s.open, s.owner, s.born);
                 if let Some(chest) = &mut p.store { *chest = slots(store.take().unwrap_or_default(), CHEST_SLOTS); }
             }
             // The chest is gone from the game; what was in it is not.

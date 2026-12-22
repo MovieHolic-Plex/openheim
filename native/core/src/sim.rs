@@ -1,5 +1,6 @@
 //! Game rules with no rendering or window code, so tests and a future server can run them.
 use crate::{building::{Building, COLLAPSE, Piece}, content::{Content, Weapon}, creatures::{Mood, Temper}, inventory::{HOTBAR, Inventory, SLOTS}, math::{Rng, angle_diff}, seats::Seat, terrain::{CHUNK, Prop, PropId, Terrain}};
+use crate::wilds::{DIG, FILL, LEVEL};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, f32::consts::{FRAC_PI_2, PI, TAU}, sync::Arc};
@@ -9,7 +10,7 @@ const HEIGHT: f32 = 1.75;
 /// How far away pieces can be placed.
 const BUILD_REACH: f32 = 9.0;
 const GRAVITY: f32 = 21.0;
-const FISTS: Weapon = Weapon { damage: 5.0, speed: 1.3, reach: 1.9, stamina: 5.0, knock: 1.0, thrust: false };
+const FISTS: Weapon = Weapon { damage: 5.0, speed: 1.3, reach: 1.9, stamina: 5.0, knock: 1.0, thrust: false, burns: false };
 /// A guard raised this recently turns a blow aside completely.
 const PERFECT: f32 = 0.2;
 /// Damage held back without a shield.
@@ -19,9 +20,9 @@ const BASE_STAMINA: f32 = 70.0;
 pub const MEALS: usize = 3;
 pub const DODGE: f32 = 0.5;
 /// Metres around someone's pieces where only they and those they trust can build.
-const YARD: f32 = 6.0;
+pub(crate) const YARD: f32 = 6.0;
 /// Seconds in a day.
-const DAY: f32 = 1080.0;
+pub const DAY: f32 = 1080.0;
 
 /// One tick of player intent.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -43,13 +44,15 @@ pub struct Player {
     pub blocking: bool, pub draw: f32, /// Sailing on the glider.
     pub gliding: bool, /// Seconds the guard has been up, and seconds nothing can hurt you.
     pub guard: f32, pub invuln: f32,
+    /// How cold they are: 0 warm, 1 freezing.
+    pub chill: f32,
     dodge_dir: Vec2, combo: u8, combo_wait: f32, stamina_wait: f32,
     /// Standing on something that was built.
-    on_piece: bool,
+    pub(crate) on_piece: bool,
 }
 impl Player {
     pub(crate) fn new(pos: Vec3) -> Self {
-        Self { meals: vec![], pos, vel: Vec3::ZERO, yaw: 0.0, hp: BASE_HP, stamina: BASE_STAMINA, grounded: true, swimming: false, pace: 0.0, gait: 0.0, swing: None, dodge: 0.0, blocking: false, draw: 0.0, gliding: false, guard: 0.0, invuln: 0.0, dodge_dir: Vec2::ZERO, combo: 0, combo_wait: 0.0, stamina_wait: 0.0, on_piece: false }
+        Self { meals: vec![], pos, vel: Vec3::ZERO, yaw: 0.0, hp: BASE_HP, stamina: BASE_STAMINA, grounded: true, swimming: false, pace: 0.0, gait: 0.0, swing: None, dodge: 0.0, blocking: false, draw: 0.0, gliding: false, guard: 0.0, invuln: 0.0, chill: 0.0, dodge_dir: Vec2::ZERO, combo: 0, combo_wait: 0.0, stamina_wait: 0.0, on_piece: false }
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,12 +70,19 @@ pub enum Event { Chop { at: Vec3 }, WrongTool { tool: String }, TreeLanded { fro
     LieDown, NeedsRoof, Died,
     /// A creature was hit; the last hit also sends `Killed`.
     HitCreature { at: Vec3, amount: f32 }, Killed { kind: String, at: Vec3 }, Swung, Shot, Blocked { perfect: bool }, Bell { at: Vec3 }, Stomp { at: Vec3 }, /// Someone joined or left.
-    Arrived(String), Left(String) }
+    Arrived(String), Left(String),
+    /// A shovel took ground away, or put some back.
+    Dug { at: Vec3, up: bool }, Blast { at: Vec3, r: f32 }, /// A trunk was cut in two, or into firewood.
+    Split { at: Vec3 }, /// Something brittle broke.
+    Smashed { at: Vec3 }, /// A creature spat.
+    Spat { at: Vec3 }, OpenTalk, Traded { item: String }, Marked, /// The cold has started to hurt.
+    Cold }
 
 /// Why a piece cannot be placed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal { NoStation(String), NoMaterials, TooFar, Unsupported, Occupied, /// Someone else built this, or something right beside it.
-    NotYours }
+    NotYours, /// Nobody digs at the ring or where everyone arrives.
+    Sacred }
 /// The piece in hand, before it is placed.
 #[derive(Clone, Debug)]
 pub struct Ghost { pub pos: Vec3, pub refusal: Option<Refusal>, pub support: f32 }
@@ -82,11 +92,13 @@ pub struct BuildMode { pub kind: String, pub yaw: f32, pub ghost: Option<Ghost>,
 impl Default for BuildMode { fn default() -> Self { Self { kind: "floor".into(), yaw: 0.0, ghost: None, target: None } } }
 /// What E would do.
 #[derive(Clone, Debug)]
-pub enum Action { Gather(Prop), Door(u32), Chest(u32), Bed(u32), Station(u32) }
+pub enum Action { Gather(Prop), Door(u32), Chest(u32), Bed(u32), Station(u32), /// A planter, and whether it is ripe.
+    Harvest(u32, bool), Talk(u32) }
 
 /// What a player asks for besides moving. A mirror sends these to the server instead of doing them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Request { Use(usize), Craft(String), Throw(usize), Shift(usize, usize), Stow(usize), CloseChest }
+pub enum Request { Use(usize), Craft(String), Throw(usize), Shift(usize, usize), Stow(usize), /// Also ends a conversation.
+    CloseChest, Trade(usize) }
 
 pub struct Sim {
     /// Set when this is a mirror of a world on a server: requests wait here to be sent, and nothing is decided locally.
@@ -94,7 +106,13 @@ pub struct Sim {
     /// Other people playing in this world, and guests who left; see `seats`.
     pub others: Vec<Seat>, pub absent: Vec<Seat>,
     /// Whom each player lets change what they built: key to keys and names.
-    pub trust: HashMap<String, Vec<(String, String)>>, /// Keys of those who may change everything.
+    pub trust: HashMap<String, Vec<(String, String)>>,
+    pub talk: Option<u32>, pub mark: Option<Vec3>,
+    /// Felled trees that left a stump, and trunks lying about.
+    pub stumps: HashSet<PropId>, pub logs: Vec<crate::wilds::Log>, pub(crate) next_log: u32,
+    /// Things about to go off: where, seconds left, damage, and the key of who lit them.
+    /// On a server: spots of ground that changed and still have to be told.
+    pub turned: Vec<crate::terrain::Spot>, pub(crate) fuses: Vec<(Vec3, f32, f32, String)>, pub(crate) visit_wait: f32, /// Keys of those who may change everything.
     pub stewards: HashSet<String>, /// Everyone may change everything.
     pub shared: bool, /// In a mirror: whose pieces this player may change.
     pub rights: Option<HashSet<String>>,
@@ -110,7 +128,7 @@ pub struct Sim {
 }
 
 pub fn forward(yaw: f32) -> Vec2 { Vec2::new(yaw.sin(), yaw.cos()) }
-fn flat(v: Vec2) -> Vec3 { Vec3::new(v.x, 0.0, v.y) }
+pub(crate) fn flat(v: Vec2) -> Vec3 { Vec3::new(v.x, 0.0, v.y) }
 fn ease(rate: f32, dt: f32) -> f32 { 1.0 - (-rate * dt).exp() }
 
 impl Sim {
@@ -118,15 +136,15 @@ impl Sim {
         let terrain = Arc::new(Terrain::new(seed, content.clone()));
         let pos = Vec3::new(0.0, terrain.ground_at(0.0, 0.0) as f32, 0.0);
         let player = Player::new(pos);
-        Self { requests: None, others: vec![], absent: vec![], trust: HashMap::new(), stewards: HashSet::new(), shared: false, rights: None, vacant: false, id: 0, key: String::new(), name: String::new(), asleep: false, next_seat: 0, terrain, content, player, time: 0.0, gone: HashSet::new(), regrow: HashMap::new(), selected: 0, damage: HashMap::new(), falling: vec![], drops: vec![], bag: Inventory::default(), building: Building::default(), build: BuildMode::default(), chest: None, creatures: vec![], rings: vec![], arrows: vec![], spawn: None, events: vec![], glide_held: false, spawning: true, spawn_wait: 0.0, next_creature: 0, rng: Rng::new(seed + 1), seed }
+        Self { requests: None, others: vec![], absent: vec![], talk: None, mark: None, stumps: HashSet::new(), logs: vec![], next_log: 0, turned: vec![], fuses: vec![], visit_wait: 100.0, trust: HashMap::new(), stewards: HashSet::new(), shared: false, rights: None, vacant: false, id: 0, key: String::new(), name: String::new(), asleep: false, next_seat: 0, terrain, content, player, time: 0.0, gone: HashSet::new(), regrow: HashMap::new(), selected: 0, damage: HashMap::new(), falling: vec![], drops: vec![], bag: Inventory::default(), building: Building::default(), build: BuildMode::default(), chest: None, creatures: vec![], rings: vec![], arrows: vec![], spawn: None, events: vec![], glide_held: false, spawning: true, spawn_wait: 0.0, next_creature: 0, rng: Rng::new(seed + 1), seed }
     }
 
     /// A picture of someone else's world, kept up to date by the network client.
     pub fn mirror(seed: i32, content: Arc<Content>, id: u32) -> Self { Self { requests: Some(vec![]), rights: Some(HashSet::new()), id, spawning: false, ..Self::new(seed, content) } }
     /// In a mirror, pass the request on and return true.
-    fn ask(&mut self, r: Request) -> bool { self.requests.as_mut().map(|q| q.push(r)).is_some() }
+    pub(crate) fn ask(&mut self, r: Request) -> bool { self.requests.as_mut().map(|q| q.push(r)).is_some() }
     pub fn request(&mut self, r: &Request) {
-        match r { Request::Use(i) => self.use_slot(*i), Request::Craft(item) => { self.craft(item); } Request::Throw(i) => self.throw(*i), Request::Shift(from, to) => self.shift(*from, *to), Request::Stow(i) => self.stow(*i), Request::CloseChest => self.close_chest() }
+        match r { Request::Use(i) => self.use_slot(*i), Request::Craft(item) => { self.craft(item); } Request::Throw(i) => self.throw(*i), Request::Shift(from, to) => self.shift(*from, *to), Request::Stow(i) => self.stow(*i), Request::CloseChest => self.close_chest(), Request::Trade(i) => { self.trade(*i); } }
     }
     /// In a mirror: what this player's own input leads to, shown before the server answers. Changes nothing but the player.
     pub fn predict(&mut self, input: Input, dt: f32) { self.stir(&input); self.ready_arms(&input, dt); self.move_player(input, dt); self.swing(input, dt); }
@@ -134,7 +152,10 @@ impl Sim {
     /// Swap in edited content. The seed keeps the land the same; the player and felled trees stay.
     pub fn reload(&mut self, content: Arc<Content>) {
         self.falling.retain(|f| content.props.contains_key(&f.prop.kind));
-        self.terrain = Arc::new(Terrain::new(self.seed, content.clone()));
+        let terrain = Terrain::new(self.seed, content.clone());
+        terrain.inherit(&self.terrain);
+        self.terrain = Arc::new(terrain);
+        self.logs.retain(|l| content.props.contains_key(&l.kind));
         self.creatures.retain(|c| content.creatures.contains_key(&c.kind));
         for c in &mut self.creatures { c.attack = None; (c.wind, c.strike) = (0.0, 0.0); }
         self.content = content;
@@ -142,7 +163,7 @@ impl Sim {
         for seat in 0..self.others.len() + 1 { self.seated(seat, |s| if !s.content.pieces.contains_key(&s.build.kind) { s.build.kind = s.content.pieces.keys().next().cloned().unwrap_or_default(); }); }
     }
     /// Building calculations need the rules and the height of the land next to the pieces.
-    fn with_ground<T>(&mut self, run: impl FnOnce(&mut Building, &Content, &dyn Fn(Vec3) -> f32) -> T) -> T {
+    pub(crate) fn with_ground<T>(&mut self, run: impl FnOnce(&mut Building, &Content, &dyn Fn(Vec3) -> f32) -> T) -> T {
         let (terrain, content) = (self.terrain.clone(), self.content.clone());
         run(&mut self.building, &content, &|p| terrain.ground_at(f64::from(p.x), f64::from(p.z)) as f32)
     }
@@ -178,7 +199,10 @@ impl Sim {
     fn summon(&mut self, i: usize) -> bool {
         let Some(item) = self.bag.slots.get(i).and_then(|s| s.as_ref()).map(|s| s.item.clone()) else { return false };
         let Some(kind) = self.content.items.get(&item).and_then(|d| d.summons.clone()) else { return false };
-        let ring = Vec3::from(self.terrain.ring.map(|v| v as f32));
+        let ring = match self.content.items[&item].summons_at.clone() {
+            None => Vec3::from(self.terrain.ring.map(|v| v as f32)),
+            Some(at) => match self.props_near(self.player.pos, 6.0).into_iter().find(|p| p.kind == at) { Some(p) => p.pos, None => return false },
+        };
         if self.player.pos.xz().distance(ring.xz()) > 6.0 || self.creatures.iter().any(|c| c.kind == kind) { return false; }
         self.bag.remove(&item, 1);
         self.events.push(Event::Bell { at: ring });
@@ -191,9 +215,9 @@ impl Sim {
     /// Number keys and clicks: eat food, ring a chime, otherwise take the slot in hand.
     pub fn use_slot(&mut self, i: usize) {
         let content = self.content.clone();
-        let used = |s: &Self| s.bag.slots.get(i).and_then(|s| s.as_ref()).and_then(|s| content.items.get(&s.item)).is_some_and(|d| d.food.is_some() || d.summons.is_some());
+        let used = |s: &Self| s.bag.slots.get(i).and_then(|s| s.as_ref()).and_then(|s| content.items.get(&s.item)).is_some_and(|d| d.food.is_some() || d.summons.is_some() || d.marks.is_some());
         if self.ask(Request::Use(i)) { if i < HOTBAR && !used(self) { self.selected = i; } return; }
-        if self.summon(i) { return; }
+        if self.summon(i) || self.read_chart(i) { return; }
         let food = self.bag.slots.get(i).and_then(|s| s.as_ref()).filter(|s| self.content.items.get(&s.item).is_some_and(|d| d.food.is_some())).map(|s| s.item.clone());
         match food {
             Some(item) => self.eat(&item),
@@ -235,10 +259,11 @@ impl Sim {
         let gather = self.gatherable().map(|p| (score(p.pos), Action::Gather(p)));
         let used = self.building.near(pos, 2.5).filter_map(|p| {
             let d = &self.content.pieces[&p.kind];
-            let act = match d.action.as_deref() { Some("door") => Action::Door(p.id), Some("chest") => Action::Chest(p.id), Some("bed") => Action::Bed(p.id), _ if d.station.is_some() => Action::Station(p.id), _ => return None };
+            let act = match d.action.as_deref() { Some("door") => Action::Door(p.id), Some("chest") => Action::Chest(p.id), Some("bed") => Action::Bed(p.id), Some("harvest") => Action::Harvest(p.id, self.growth(p) >= 1.0), _ if d.station.is_some() => Action::Station(p.id), _ => return None };
             Some((score(p.pos), act))
         });
-        gather.into_iter().chain(used).min_by(|a, b| a.0.total_cmp(&b.0)).map(|a| a.1)
+        let folk = self.creatures.iter().filter(|c| self.content.creatures.get(&c.kind).is_some_and(|d| d.temper == Temper::Folk) && c.pos.distance(pos) < 3.4).map(|c| (score(c.pos) - 0.8, Action::Talk(c.id)));
+        gather.into_iter().chain(used).chain(folk).min_by(|a, b| a.0.total_cmp(&b.0)).map(|a| a.1)
     }
     fn interact(&mut self) {
         match self.action() {
@@ -247,6 +272,8 @@ impl Sim {
             Some(Action::Chest(id)) if self.building.get(id).is_some_and(|p| !self.may_touch(p)) => self.events.push(Event::Refused(Refusal::NotYours)),
             Some(Action::Chest(id)) => { self.chest = Some(id); self.events.push(Event::OpenChest); }
             Some(Action::Bed(id)) => self.rest(id),
+            Some(Action::Harvest(id, _)) => self.harvest(id),
+            Some(Action::Talk(id)) => { self.talk = Some(id); self.events.push(Event::OpenTalk); }
             Some(Action::Station(_)) => self.events.push(Event::OpenCraft),
             None => {}
         }
@@ -276,7 +303,7 @@ impl Sim {
         self.bag.shift(&content, from, to);
         store.slots = self.bag.slots.split_off(SLOTS);
     }
-    pub fn close_chest(&mut self) { if self.chest.take().is_some() { self.ask(Request::CloseChest); } }
+    pub fn close_chest(&mut self) { if self.chest.take().is_some() | self.talk.take().is_some() { self.ask(Request::CloseChest); } }
     /// Send a whole slot to the other side, chest to pack or back.
     pub fn stow(&mut self, i: usize) {
         if self.ask(Request::Stow(i)) { return; }
@@ -324,9 +351,10 @@ impl Sim {
         if !input.place { return; }
         if let Some(r) = refusal { self.events.push(Event::Refused(r)); return; }
         let Some(id) = self.with_ground(|b, c, g| b.place(c, g, &kind, pos, yaw)) else { return };
-        if let Some(p) = self.building.get_mut(id) { p.owner.clone_from(&self.key); }
+        if let Some(p) = self.building.get_mut(id) { p.owner.clone_from(&self.key); p.born = self.time; }
         for (item, n) in &def.cost { self.bag.remove(item, *n); }
-        // Plants make way for the house.
+        // Plants and stumps make way for the house.
+        self.clear_stumps(pos, 2.0);
         for p in self.props_near(pos, 1.6) { let d = &content.props[&p.kind]; if d.tree.is_none() && d.hp == 0.0 { self.gone.insert(p.id); self.regrow.remove(&p.id); } }
         self.player.swing = Some(Swing { t: 0.1, len: 0.42, combo: 0, done: true });
         self.events.push(Event::Built { at: pos });
@@ -341,7 +369,7 @@ impl Sim {
         for p in lost { self.spill(p, 1.0); }
     }
     /// Turn a lost piece back into materials on the ground, together with whatever was inside.
-    fn spill(&mut self, p: Piece, share: f32) {
+    pub(crate) fn spill(&mut self, p: Piece, share: f32) {
         if self.chest == Some(p.id) { self.chest = None; }
         let cost = self.content.pieces[&p.kind].cost.iter().map(|(i, n)| (i.clone(), (*n as f32 * share) as u32)).filter(|c| c.1 > 0).collect::<Vec<_>>();
         for (item, n) in cost.into_iter().chain(p.store.into_iter().flat_map(|s| s.slots).flatten().map(|s| (s.item, s.n))) {
@@ -349,7 +377,7 @@ impl Sim {
             self.drops.push(Drop { item, n, pos: p.pos + Vec3::Y * 0.6, vel, age: 0.0 });
         }
     }
-    fn batter(&mut self, id: u32, amount: f32) {
+    pub(crate) fn batter(&mut self, id: u32, amount: f32) {
         let Some(p) = self.building.get_mut(id) else { return };
         p.hp -= amount;
         if p.hp > 0.0 { return; }
@@ -390,7 +418,12 @@ impl Sim {
     pub(crate) fn regrow_props(&mut self) {
         let time = self.time;
         let back: Vec<PropId> = self.regrow.iter().filter(|(_, t)| **t < time).map(|(id, _)| *id).collect();
-        for id in back { self.regrow.remove(&id); self.gone.remove(&id); }
+        for id in back {
+            self.regrow.remove(&id);
+            // No tree grows back into a house.
+            if self.stumps.remove(&id) && self.terrain.props((id.0, id.1)).iter().find(|p| p.id == id).is_none_or(|p| self.building.near(p.pos, 4.0).next().is_some()) { continue; }
+            self.gone.remove(&id);
+        }
     }
     /// One player's turn.
     pub fn act(&mut self, input: Input, dt: f32) {
@@ -401,6 +434,8 @@ impl Sim {
         if input.interact { self.interact(); }
         self.update_build(&input);
         if self.chest.and_then(|id| self.building.get(id)).is_some_and(|c| c.pos.distance(self.player.pos) > 4.0) { self.chest = None; }
+        if self.talk.is_some_and(|id| self.creatures.iter().find(|c| c.id == id).is_none_or(|c| c.pos.distance(self.player.pos) > 5.0)) { self.talk = None; }
+        self.feel(dt);
         self.ready_arms(&input, dt);
         self.move_player(input, dt);
         self.swing(input, dt);
@@ -411,7 +446,7 @@ impl Sim {
         let p = &mut self.player;
         (p.pos, p.vel, p.swing, p.dodge, p.hp) = (at, Vec3::ZERO, None, 0.0, BASE_HP);
         p.meals.clear();
-        (p.blocking, p.draw, p.guard, p.invuln, p.gliding) = (false, 0.0, 0.0, 0.0, false);
+        (p.blocking, p.draw, p.guard, p.invuln, p.gliding, p.chill) = (false, 0.0, 0.0, 0.0, false, 0.0);
         self.asleep = false;
         self.call_off();
         self.events.push(Event::Died);
@@ -450,7 +485,7 @@ impl Sim {
         let (weapon, ammo) = (self.weapon(), self.ammo());
         self.player.invuln -= dt;
         let free = self.player.dodge <= 0.0 && !self.player.swimming && !self.is_building();
-        let guard = input.block && free && ammo.is_none() && self.player.swing.is_none();
+        let guard = input.block && free && ammo.is_none() && !self.is_digging() && self.player.swing.is_none();
         self.player.guard = if guard && self.player.blocking { self.player.guard + dt } else { 0.0 };
         self.player.blocking = guard;
         let Some(ammo) = ammo.filter(|a| free && self.bag.count(a) > 0) else { self.player.draw = 0.0; return };
@@ -478,6 +513,8 @@ impl Sim {
         let sprint = input.sprint && moving && !careful && self.player.stamina > 1.0 && !swim;
         if sprint { self.player.stamina -= dt * 7.0; self.player.stamina_wait = 0.6; }
         let speed = if swim { 2.3 } else if sprint { 6.8 } else { 4.3 } * if self.player.swing.is_some() { 0.35 } else if careful { 0.5 } else { 1.0 };
+        // Mud and deep snow hold the feet.
+        let speed = if swim || self.player.on_piece || !self.player.grounded { speed } else { speed * self.footing(start) };
         let mut target = wish * speed;
         if self.player.dodge > 0.0 { self.player.dodge -= dt; target = self.player.dodge_dir * 8.5; }
         let jump = input.jump && self.player.grounded && self.player.dodge <= 0.0 && self.spend(8.0);
@@ -507,6 +544,7 @@ impl Sim {
         }
         let (floor, ceiling) = self.building.collide(&self.content, &mut pos, RADIUS, HEIGHT);
         if pos.y + HEIGHT > ceiling && self.player.vel.y > 0.0 { pos.y = ceiling - HEIGHT; self.player.vel.y = 0.0; }
+        let floor = floor.max(self.log_top(pos));
         let land = self.ground(pos);
         self.player.on_piece = floor > land && pos.y - floor < 0.45;
         let (ground, max_stamina) = (land.max(floor), self.max_stamina());
@@ -521,7 +559,7 @@ impl Sim {
         p.pace += ((real / 4.3).min(1.5) - p.pace) * (dt * 10.0).min(1.0);
         p.gait += real * dt * 2.1;
         p.stamina_wait -= dt;
-        if p.stamina_wait < 0.0 { p.stamina += dt * if p.blocking { 4.5 } else { 15.0 }; }
+        if p.stamina_wait < 0.0 { p.stamina += dt * if p.blocking { 4.5 } else { 15.0 } * if p.chill > 0.5 { 0.6 } else { 1.0 }; }
         p.stamina = p.stamina.min(max_stamina);
     }
 
@@ -533,14 +571,18 @@ impl Sim {
                 s.done |= hit;
                 self.player.swing = (s.t <= s.len).then_some(s);
                 if self.player.swing.is_none() { self.player.combo_wait = 0.5; }
-                if hit && self.requests.is_none() { self.strike(s.combo); }
+                if hit && self.requests.is_none() && !self.hurl(&input) { self.strike(s.combo, input.aim); }
             }
             None => {
                 self.player.combo_wait -= dt;
                 let Weapon { speed, stamina, .. } = self.weapon();
-                if input.attack && self.ammo().is_none() && !self.player.blocking && !self.is_building() && self.player.dodge <= 0.0 && !self.player.swimming && self.spend(stamina) {
+                let digging = self.is_digging();
+                if (input.attack || (digging && input.block)) && self.ammo().is_none() && !self.player.blocking && !self.is_building() && self.player.dodge <= 0.0 && !self.player.swimming && self.spend(stamina) {
                     self.events.push(Event::Swung);
+                    // A shovel digs, fills up, or levels to where the digger stands.
+                    let work = if input.sprint { LEVEL } else if input.block { FILL } else { DIG };
                     let p = &mut self.player;
+                    if digging { p.swing = Some(Swing { t: 0.0, len: 0.62 / speed, combo: work, done: false }); return; }
                     p.combo = if p.combo_wait > 0.0 { (p.combo + 1) % 3 } else { 0 };
                     p.swing = Some(Swing { t: 0.0, len: if p.combo == 2 { 0.72 } else { 0.52 } / speed, combo: p.combo, done: false });
                 }
@@ -548,44 +590,48 @@ impl Sim {
         }
     }
 
-    fn strike(&mut self, combo: u8) {
+    fn strike(&mut self, combo: u8, aim: Option<(Vec3, Vec3)>) {
         let (pos, yaw, weapon) = (self.player.pos, self.player.yaw, self.weapon());
         let (power, knock) = if combo == 2 { (weapon.damage * 1.6, weapon.knock * 1.7) } else { (weapon.damage, weapon.knock) };
         let struck: Vec<usize> = self.creatures.iter().enumerate().filter(|(_, c)| {
             let (def, to) = (&self.content.creatures[&c.kind], c.pos - pos);
-            c.alive() && to.length() < weapon.reach + def.radius + if def.height > 3.0 { 1.0 } else { 0.0 } && angle_diff(yaw, to.x.atan2(to.z)).abs() < if weapon.thrust { 0.55 } else { 1.05 }
+            c.alive() && def.temper != Temper::Folk && to.length() < weapon.reach + def.radius + if def.height > 3.0 { 1.0 } else { 0.0 } && angle_diff(yaw, to.x.atan2(to.z)).abs() < if weapon.thrust { 0.55 } else { 1.05 }
         }).map(|(i, _)| i).collect();
-        for i in &struck { self.hit_creature(*i, power, pos, knock); }
-        if !struck.is_empty() { return; }
-        let target =self.props_near(pos, 3.6).into_iter().filter(|q| {
+        for i in &struck { self.hit_creature(*i, power, pos, knock); if weapon.burns { self.creatures[*i].burn = 4.0; } }
+        if !struck.is_empty() || (combo < DIG && self.chop_log(weapon)) { return; }
+        let target = self.props_near(pos, 3.6).into_iter().filter(|q| {
             let (def, to) = (&self.content.props[&q.kind], q.pos - pos);
-            def.hp > 0.0 && to.xz().length() < weapon.reach + def.radius * q.scale && angle_diff(yaw, to.x.atan2(to.z)).abs() < 0.9
+            def.hp > 0.0 && (combo < DIG || def.tool.as_deref() == Some("shovel") || def.tool.is_none()) && to.xz().length() < weapon.reach + def.radius * q.scale && angle_diff(yaw, to.x.atan2(to.z)).abs() < 0.9
         }).min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)));
-        let Some(q) = target else { return };
+        let Some(q) = target else { if !self.grub_stump(weapon) && combo >= DIG { self.dig(combo, aim); } return };
         let def = &self.content.props[&q.kind];
         let tool = self.held().and_then(|i| self.content.items[i].tool.as_ref());
-        if tool.is_none_or(|t| Some(&t.kind) != def.tool.as_ref() || t.tier < def.tier) { self.events.push(Event::WrongTool { tool: def.tool.clone().unwrap_or_default() }); return; }
+        if def.tool.is_some() && tool.is_none_or(|t| Some(&t.kind) != def.tool.as_ref() || t.tier < def.tier) { self.events.push(Event::WrongTool { tool: def.tool.clone().unwrap_or_default() }); return; }
         if def.tree.is_none() { self.mine(q, weapon.damage); return; }
         self.events.push(Event::Chop { at: q.pos + (pos - q.pos) * 0.3 + Vec3::Y * 1.1 });
         let lean = self.rng.range(-0.15, 0.15);
         self.hit_tree(q, weapon.damage * if combo == 2 { 1.6 } else { 1.0 }, yaw + lean, self.key.clone());
     }
 
-    fn mine(&mut self, q: Prop, amount: f32) {
+    pub(crate) fn mine(&mut self, q: Prop, amount: f32) {
         let def = self.content.props[&q.kind].clone();
-        self.events.push(Event::Chop { at: q.pos + Vec3::Y });
+        let brittle = def.tool.is_none();
+        if !brittle { self.events.push(Event::Chop { at: q.pos + Vec3::Y }); }
         let taken = self.damage.entry(q.id).or_default();
         *taken += amount;
         if *taken < def.hp { return; }
         self.damage.remove(&q.id); self.gone.insert(q.id);
+        if def.regrow > 0.0 { self.regrow.insert(q.id, self.time + def.regrow); }
+        if brittle { self.events.push(Event::Smashed { at: q.pos }); }
+        if let Some(damage) = def.blast { self.fuses.push((q.pos + Vec3::Y * 0.4, 0.25, damage, self.key.clone())); }
         for (item, [lo, hi]) in def.drops { let n = lo + (self.rng.next() * f64::from(hi - lo + 1)) as u32; if n > 0 { self.drops.push(Drop { item, n, pos: q.pos + Vec3::Y, vel: Vec3::Y * 4.0, age: 0.0 }); } }
     }
 
-    fn hit_tree(&mut self, q: Prop, amount: f32, yaw: f32, by: String) {
+    pub(crate) fn hit_tree(&mut self, q: Prop, amount: f32, yaw: f32, by: String) {
         let hp = self.content.props[&q.kind].hp;
         let taken = self.damage.entry(q.id).or_default();
         *taken += amount;
-        if *taken >= hp { self.damage.remove(&q.id); self.gone.insert(q.id); self.falling.push(Falling { prop: q, yaw, angle: 0.02, speed: 0.15, rest: 0.0, by }); }
+        if *taken >= hp { self.damage.remove(&q.id); self.gone.insert(q.id); self.stumps.insert(q.id); self.regrow.insert(q.id, self.time + DAY * 2.0); self.falling.push(Falling { prop: q, yaw, angle: 0.02, speed: 0.15, rest: 0.0, by }); }
     }
 
     /// A tree comes down here, felled by the player with key `by`. For trying things out.
@@ -620,14 +666,7 @@ impl Sim {
         let crushed: Vec<u32> = self.building.near(tree.pos, len + 2.0).filter(|p| under(p.pos, 1.3) && self.may_change(&p.owner, by)).map(|p| p.id).collect();
         for id in crushed { self.batter(id, 70.0); }
         for q in self.props_near(tree.pos, len) { if self.content.props[&q.kind].tree.is_some() && under(q.pos, 0.8) { self.hit_tree(q, 35.0, yaw, by.to_owned()); } }
-        for (item, [lo, hi]) in &def.drops {
-            let mut n = lo + (self.rng.next() * f64::from(hi - lo + 1)) as u32;
-            while n > 0 {
-                let k = n.min(2); n -= k;
-                let pos = tree.pos + flat(dir) * self.rng.range(1.0, len - 1.0) + Vec3::Y * 0.8;
-                self.drops.push(Drop { item: item.clone(), n: k, pos, vel: Vec3::new(self.rng.range(-1.5, 1.5), 4.0, self.rng.range(-1.5, 1.5)), age: 0.0 });
-            }
-        }
+        self.lay_log(tree, yaw, len, &def);
     }
 
     /// Things on the ground fall, roll and drift to whoever stands closest.

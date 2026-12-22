@@ -201,7 +201,7 @@ impl Headless {
         self.game.sim.bag = Default::default();
         self.game.sim.bag.add(&content, "bow", 1); self.game.sim.bag.add(&content, "arrow", 20);
         cast(&mut self.game.sim, &[("bramble", 0.0, 12.0, PI)]);
-        self.game.sim.arrows.push(openheim_core::creatures::Arrow { pos: spot + Vec3::new(0.8, 1.5, 3.0), vel: Vec3::new(0.0, 2.0, 30.0), damage: 1.0, stuck: false, life: 5.0 });
+        self.game.sim.arrows.push(openheim_core::creatures::Arrow { kind: Default::default(), by: String::new(), pos: spot + Vec3::new(0.8, 1.5, 3.0), vel: Vec3::new(0.0, 2.0, 30.0), damage: 1.0, stuck: false, life: 5.0 });
         self.hold(0.3, |_| ()); self.pose(PI / 2.0 + 0.5, 0.1, 2.8); self.shot(dir, "64-bow-carried", 0.4, true)?;
         let draw = |s: &mut Sim| { s.player.draw = 1.0; s.player.yaw = 0.0; };
         self.pose(0.0, 0.05, 3.2); self.hold(0.6, draw); self.shot(dir, "64-bow-behind", 0.4, true)?;
@@ -233,6 +233,75 @@ impl Headless {
         self.game.scene.cam_yaw = 0.0; self.run(Input { walk: Vec2::Y, ..Input::default() }, 1.0);
         self.pose(0.5, 0.25, 4.0); self.shot(dir, "66-glide", 0.4, false)?; self.pose(PI - 0.7, 0.0, 3.4); self.shot(dir, "66-glide-front", 0.4, false)?;
         self.game.sim.glide_held = false; self.pose(0.0, 0.22, 5.2);
+        Ok(())
+    }
+    /// The far regions, digging, trunks, blasts and travellers.
+    pub fn wilds(&mut self, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let content = self.game.sim.content.clone();
+        self.game.sim.spawning = false;
+        let idle = Input::default();
+        let find = |s: &Sim, k: usize| -> Option<Vec3> {
+            (0..60_000).map(|i| (i as f32).sqrt() * 2.4).zip((0..).map(|i| i as f32 * 2.399_963)).map(|(r, a)| Vec3::new(r * a.sin(), 0.0, r * a.cos())).find(|c| {
+                let deep = (0..5).all(|j| s.terrain.regions(f64::from(c.x) + [0.0, 30.0, -30.0, 0.0, 0.0][j], f64::from(c.z) + [0.0, 0.0, 0.0, 30.0, -30.0][j])[k] > 0.9);
+                deep && s.ground(*c) > 0.4 && (0..8).all(|j| { let a = j as f32 * 0.785; (s.ground(*c + Vec3::new(a.sin(), 0.0, a.cos()) * 7.0) - s.ground(*c)).abs() < 2.0 }) && !s.props_near(*c, 4.0).iter().any(|p| content.props[&p.kind].radius > 0.0)
+            })
+        };
+        for (k, name, day, cast) in [(0, "80-fen", 0.4, [("fenwick", 2.5, 8.0), ("mirehulk", -1.5, 9.0), ("fogelk", 6.0, 13.0), ("shellback", -4.5, 6.5)]), (1, "81-rime", 0.4, [("rimehorn", 1.8, 9.0), ("palehound", -2.4, 6.5), ("palehound", -4.2, 8.0), ("palehound", 5.2, 7.0)]), (2, "82-ash", 0.42, [("cinderling", 1.6, 6.0), ("cinderling", -0.6, 7.5), ("ashkite", -3.2, 7.5), ("cinderling", 4.0, 7.0)])] {
+            let at = find(&self.game.sim, k).ok_or_else(|| format!("no place for {name}"))?;
+            println!("{name} at {at}");
+            self.game.sim.creatures.clear();
+            self.go(at.x, at.z); self.wait(0.8);
+            for (j, yaw) in [0.4, 2.5, 4.6].into_iter().enumerate() { self.pose(yaw, 0.1, 6.0); self.shot(dir, &format!("{name}-{j}"), day, true)?; }
+            self.pose(0.4, 0.1, 6.0); self.shot(dir, &format!("{name}-night"), 0.95, false)?;
+            for (kind, x, z) in cast { let i = self.game.sim.spawn_creature(kind, at + Vec3::new(x, 0.0, z)); self.game.sim.creatures[i].yaw = PI - 0.5; }
+            self.hold(0.4, |s| for c in &mut s.creatures { let d = &s.content.creatures[&c.kind]; if d.hover > 0.0 { c.pos.y = s.terrain.ground_at(f64::from(c.pos.x), f64::from(c.pos.z)).max(0.0) as f32 + d.hover; } });
+            self.pose(0.0, 0.12, 4.4); self.shot(dir, &format!("{name}-creatures"), day, true)?;
+            self.hold(0.3, |s| for c in &mut s.creatures { c.attack = Some(0); c.wind = 0.9; c.pace = 1.0; c.gait += 0.12; });
+            self.shot(dir, &format!("{name}-attack"), day, false)?;
+            self.hold(0.2, |s| for c in &mut s.creatures { c.attack = Some(0); c.wind = 0.0; c.strike = 0.6; });
+            self.shot(dir, &format!("{name}-strike"), day, false)?;
+            self.hold(0.1, |s| for c in &mut s.creatures { c.dying = 0.42; });
+            self.shot(dir, &format!("{name}-dying"), day, false)?;
+            self.game.sim.creatures.clear();
+        }
+        // Around the ring: the ground, a trunk, a blast, travellers and the walking beacon
+        let ring = self.game.sim.terrain.ring;
+        let flat = (0..3000).map(|i| (22.0 + i as f32 * 0.03, i as f32 * 2.4)).map(|(r, a)| Vec3::new(ring[0] as f32 + r * a.sin(), 0.0, ring[2] as f32 + r * a.cos())).find(|c| { let s = &self.game.sim; s.ground(*c) > 2.0 && !s.props_near(*c, 9.0).iter().any(|p| content.props[&p.kind].radius > 0.0) && (0..8).all(|j| { let a = j as f32 * 0.785; (s.ground(*c + Vec3::new(a.sin(), 0.0, a.cos()) * 6.0) - s.ground(*c)).abs() < 1.0 }) }).ok_or("no flat place")?;
+        self.go(flat.x, flat.z);
+        self.game.sim.bag = Default::default();
+        for (item, n) in [("shovel", 1), ("firepot", 10), ("emberaxe", 1), ("emberbow", 1), ("arrow", 50), ("frostblade", 1), ("hornspear", 1), ("greatshield", 1), ("soil", 30), ("oldcoin", 40), ("relic", 2), ("chart", 2), ("hide", 5)] { self.game.sim.bag.add(&content, item, n); }
+        self.wait(0.4);
+        self.pose(0.3, 0.75, 4.6);
+        for i in 0..12 { self.run(Input { attack: true, ..idle }, 0.065); if i % 3 == 0 { self.shot(dir, &format!("83-dig-{i:02}"), 0.4, true)?; } }
+        for j in 0..7 { self.pose(0.3 + (j % 3) as f32 * 0.35, 0.72, 4.6); self.game.sim.player.stamina = 70.0; self.run(Input { attack: true, ..idle }, 1.6); }
+        self.pose(0.6, 0.5, 6.0); self.shot(dir, "83-pit", 0.4, true)?;
+        for j in 0..5 { self.pose(-1.2 - (j % 2) as f32 * 0.4, 0.72, 4.6); self.game.sim.player.stamina = 70.0; self.run(Input { block: true, ..idle }, 1.6); }
+        self.pose(-1.0, 0.4, 6.0); self.shot(dir, "83-heap", 0.4, true)?;
+        let me = self.game.sim.player.pos;
+        self.game.sim.fell(me + Vec3::new(-2.0, 0.0, 4.0), 1.5, "");
+        self.run(idle, 3.4); self.pose(0.1, 0.25, 6.0); self.shot(dir, "84-log", 0.4, false)?;
+        self.game.sim.use_slot(1); self.pose(2.6, 0.12, 4.6); self.wait(0.4);
+        self.shot(dir, "85-firepot", 0.4, true)?;
+        self.run(Input { attack: true, ..idle }, 0.4); self.wait(0.35); self.shot(dir, "85-thrown", 0.4, false)?;
+        for i in 0..60 { self.step(idle); if self.game.sim.arrows.is_empty() { println!("burst after {i}"); break; } }
+        self.wait(0.1); self.shot(dir, "85-blast", 0.4, false)?; self.wait(1.5); self.shot(dir, "85-crater", 0.4, false)?;
+        self.game.sim.player.hp = 45.0;
+        for (i, kind) in ["peddler", "hermit", "pilgrim"].into_iter().enumerate() { let c = self.game.sim.spawn_creature(kind, me + Vec3::new(-7.0 + i as f32 * 1.6, 0.0, -3.5)); let c = &mut self.game.sim.creatures[c]; (c.yaw, c.mood_left) = (0.0, 200.0); }
+        self.go(me.x - 5.4, me.z - 1.2); self.wait(0.6);
+        self.pose(PI, 0.12, 3.2); self.shot(dir, "86-folk", 0.4, true)?; self.shot(dir, "86-folk-night", 0.95, false)?;
+        self.game.sim.player.yaw = PI; self.run(Input { interact: true, ..idle }, DT); self.wait(0.1); self.shot(dir, "86-talk", 0.4, true)?; self.game.hud.close(&mut self.game.sim);
+        self.game.sim.creatures.clear();
+        for (i, item) in ["emberaxe", "emberbow", "frostblade", "hornspear", "shovel"].into_iter().enumerate() {
+            let slot = self.game.sim.bag.slots.iter().position(|s| s.as_ref().is_some_and(|s| s.item == item)).ok_or("item")?;
+            self.game.sim.selected = slot; self.wait(0.3); let yaw = self.game.sim.player.yaw; self.pose(yaw + PI - 0.7, 0.1, 2.4); self.shot(dir, &format!("87-held-{i}"), 0.4, false)?;
+        }
+        self.game.hud.open = true; self.shot(dir, "88-pack", 0.4, true)?; self.game.hud.open = false;
+        let boss = self.game.sim.spawn_creature("beacon", me + Vec3::new(-5.0, 0.0, 10.0)); self.game.sim.creatures[boss].yaw = PI - 0.4;
+        for (name, day, attack, wind, strike) in [("89-beacon", 0.4, 0, 0.0, 0.0), ("89-beacon-night", 0.95, 1, 0.8, 0.0), ("89-beacon-slam", 0.72, 0, 0.0, 0.7)] {
+            self.hold(0.2, |s| { let c = &mut s.creatures[0]; c.attack = Some(attack); (c.wind, c.strike) = (wind, strike); });
+            self.pose(0.0, -0.05, 6.0); self.shot(dir, name, day, true)?;
+        }
         Ok(())
     }
     /// Four players on one server, seen by one of them. Starts a server of its own unless told where to go.

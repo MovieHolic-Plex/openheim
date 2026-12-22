@@ -1,7 +1,7 @@
 //! Runs a world that others play in.
 use crate::{Built, Change, FROM_CLIENT, Frame, Info, No, Other, Own, PROTOCOL, Slots, Step, TICK, ToClient, ToServer, Word, World, clean_name, clean_text, desk::{Desk, Person, mark}, files, greet, greeting, pack, receive, web};
 use glam::Vec3;
-use openheim_core::{building::Piece, content::{Content, stamp}, inventory::HOTBAR, sim::{Drop, Event, Input, Sim}, terrain::PropId};
+use openheim_core::{building::Piece, content::{Content, stamp}, inventory::HOTBAR, sim::{Drop, Event, Input, Sim}, terrain::PropId, wilds::Log};
 use std::{collections::{HashMap, HashSet, VecDeque}, io::{Read, Write}, net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, SyncSender, TryRecvError, sync_channel}}, time::{Duration, Instant, SystemTime}};
 
 pub struct Config { pub name: String, pub password: String, pub most: u32, pub content_dir: PathBuf, /// Folder of `admins.txt` and `bans.json`.
@@ -21,7 +21,7 @@ const PAUSE: f32 = 1.5;
 
 /// A player who passed the door.
 struct Guest { key: String, name: String, content: u64, inbox: Receiver<ToServer>, outbox: SyncSender<Arc<Vec<u8>>>, socket: TcpStream, from: IpAddr }
-struct Conn { id: u32, guest: Guest, who: Person, breath: f32, hushed: bool, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, rights: Option<Vec<u32>>, drops: Vec<Drop>, gone: bool }
+struct Conn { id: u32, guest: Guest, who: Person, breath: f32, hushed: bool, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, rights: Option<Vec<u32>>, drops: Vec<Drop>, logs: Vec<Log>, gone: bool }
 impl Conn {
     fn tell(&mut self, letter: &Arc<Vec<u8>>) { self.gone |= self.guest.outbox.try_send(letter.clone()).is_err(); }
 }
@@ -32,7 +32,7 @@ pub struct Host {
     conns: Vec<Conn>, door: Receiver<Guest>, info: Arc<Mutex<Info>>, address: SocketAddr,
     dir: PathBuf, stamp: Option<SystemTime>, looked: Instant, content: u64, packed: Arc<Vec<u8>>,
     /// What everyone was told about buildings and missing props.
-    pieces: HashMap<u32, Built>, builders: HashMap<String, u32>, gone: HashSet<PropId>, tick: u32, closed: Arc<AtomicBool>, desk: Desk,
+    pieces: HashMap<u32, Built>, builders: HashMap<String, u32>, gone: HashSet<PropId>, stumps: HashSet<PropId>, tick: u32, closed: Arc<AtomicBool>, desk: Desk,
 }
 
 /// Counts sockets, and forgets each one when it closes.
@@ -115,7 +115,7 @@ fn sane(step: Step, at: Vec3) -> Step {
 fn told(p: &Piece, builders: &mut HashMap<String, u32>, shared: bool) -> Built {
     let next = builders.len() as u32 + 1;
     let owner = if shared || p.owner.is_empty() { 0 } else if let Some(n) = builders.get(&p.owner) { *n } else { builders.insert(p.owner.clone(), next); next };
-    Built { owner, id: p.id, kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, support: p.support, open: p.open }
+    Built { owner, id: p.id, kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, support: p.support, open: p.open, born: p.born }
 }
 
 impl Host {
@@ -139,7 +139,8 @@ impl Host {
         });
         let mut builders = HashMap::new();
         let (pieces, gone) = (sim.building.list.iter().map(|p| (p.id, told(p, &mut builders, sim.shared))).collect(), sim.gone.clone());
-        Ok(Self { sim, conns: vec![], door, info, address, stamp: stamp(&config.content_dir), dir: config.content_dir, looked: Instant::now(), content, packed: Arc::new(pack(&ToClient::Content(packed))), pieces, builders, gone, tick: 0, closed, desk })
+        let stumps = sim.stumps.clone();
+        Ok(Self { stumps, sim, conns: vec![], door, info, address, stamp: stamp(&config.content_dir), dir: config.content_dir, looked: Instant::now(), content, packed: Arc::new(pack(&ToClient::Content(packed))), pieces, builders, gone, tick: 0, closed, desk })
     }
     pub fn address(&self) -> SocketAddr { self.address }
     pub fn players(&self) -> usize { self.conns.len() }
@@ -157,11 +158,11 @@ impl Host {
         if self.conns.len() as u32 >= self.info.lock().unwrap().most { let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::Refused(No::Full)))); return; }
         if self.desk.is_admin(&who.mark) { self.sim.stewards.insert(guest.key.clone()); } else { self.sim.stewards.remove(&guest.key); }
         let id = self.sim.join(&guest.key, &who.name);
-        let world = World { you: id, name: who.name.clone(), seed: self.sim.seed, pieces: self.pieces.values().cloned().collect(), gone: self.gone.iter().copied().collect() };
+        let world = World { you: id, name: who.name.clone(), seed: self.sim.seed, pieces: self.pieces.values().cloned().collect(), gone: self.gone.iter().copied().collect(), stumps: self.stumps.iter().copied().collect(), ground: self.sim.terrain.changes() };
         if guest.content != self.content { let _ = guest.outbox.try_send(self.packed.clone()); }
         let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::World(world))));
         println!("{} joined as {id}", who.name);
-        self.conns.push(Conn { id, guest, who, breath: BREATH, hushed: false, todo: VecDeque::new(), budget: CATCH_UP, silent: 0.0, ack: 0, bag: vec![], rights: None, drops: vec![], gone: false });
+        self.conns.push(Conn { id, guest, who, breath: BREATH, hushed: false, todo: VecDeque::new(), budget: CATCH_UP, silent: 0.0, ack: 0, bag: vec![], rights: None, drops: vec![], logs: vec![], gone: false });
     }
     /// Seats of closed connections are given up.
     fn dismiss(&mut self) {
@@ -338,6 +339,17 @@ impl Host {
             changes.extend(self.gone.difference(&self.sim.gone).map(|id| Change::Regrown(*id)));
             self.gone.clone_from(&self.sim.gone);
         }
+        if self.stumps != self.sim.stumps {
+            changes.extend(self.sim.stumps.difference(&self.stumps).map(|id| Change::Stump(*id)));
+            changes.extend(self.stumps.difference(&self.sim.stumps).map(|id| Change::Cleared(*id)));
+            self.stumps.clone_from(&self.sim.stumps);
+        }
+        if !self.sim.turned.is_empty() {
+            let mut spots = std::mem::take(&mut self.sim.turned);
+            spots.sort_unstable();
+            spots.dedup();
+            changes.push(Change::Ground(spots.into_iter().map(|(x, z)| ((x, z), (self.sim.terrain.raised(f64::from(x), f64::from(z)) * 100.0).round() as i16)).collect()));
+        }
         let events = std::mem::take(&mut self.sim.events);
         let content = self.sim.content.clone();
         let everyone: Vec<Other> = self.sim.others.iter().map(|s| {
@@ -357,17 +369,20 @@ impl Host {
             let drops: Vec<Drop> = self.sim.drops.iter().filter(|d| near(d.pos, HEARD)).cloned().collect();
             let moved = drops.len() != c.drops.len() || drops.iter().zip(&c.drops).any(|(a, b)| a.pos != b.pos || a.n != b.n || a.item != b.item);
             if moved { c.drops.clone_from(&drops); }
+            let logs: Vec<Log> = self.sim.logs.iter().filter(|l| near(l.pos, SEEN)).cloned().collect();
+            let rolled = logs.len() != c.logs.len() || logs.iter().zip(&c.logs).any(|(a, b)| a.id != b.id || a.pos != b.pos);
+            if rolled { c.logs.clone_from(&logs); }
             let chest = seat.chest.and_then(|id| Some((id, self.sim.building.get(id)?.store.as_ref()?.slots.clone())));
             let frame = Frame {
-                tick: self.tick, time: self.sim.time, changes: changes.clone(), drops: moved.then_some(drops),
-                own: Own { ack: c.ack, player: seat.player.clone(), asleep: seat.asleep, chest, bag, rights, events: std::mem::take(&mut seat.events) },
+                tick: self.tick, time: self.sim.time, changes: changes.clone(), drops: moved.then_some(drops), logs: rolled.then_some(logs),
+                own: Own { ack: c.ack, player: seat.player.clone(), asleep: seat.asleep, chest, bag, rights, events: std::mem::take(&mut seat.events), talk: seat.talk, mark: seat.mark },
                 others: everyone.iter().filter(|o| o.id != c.id).cloned().collect(),
                 creatures: self.sim.creatures.iter().filter(|x| near(x.pos, SEEN)).cloned().collect(),
                 rings: self.sim.rings.clone(),
                 arrows: self.sim.arrows.iter().filter(|a| near(a.pos, SEEN)).cloned().collect(),
                 falling: self.sim.falling.iter().filter(|f| near(f.prop.pos, SEEN)).cloned().collect(),
                 // The bell carries across the island.
-                events: events.iter().filter(|e| e.place().is_none_or(|p| near(p, if matches!(e, Event::Bell { .. }) { 400.0 } else { HEARD }))).cloned().collect(),
+                events: events.iter().filter(|e| e.place().is_none_or(|p| near(p, if matches!(e, Event::Bell { .. }) { 400.0 } else if matches!(e, Event::Blast { .. }) { 180.0 } else { HEARD }))).cloned().collect(),
             };
             // Someone whose connection is many seconds behind starts afresh.
             c.gone |= c.guest.outbox.try_send(Arc::new(pack(&ToClient::Frame(Box::new(frame))))).is_err();

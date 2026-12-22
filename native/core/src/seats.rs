@@ -12,6 +12,8 @@ pub struct Seat {
     pub key: String,
     pub name: String,
     pub player: Player, pub bag: Inventory, pub selected: usize, pub build: BuildMode, pub chest: Option<u32>, pub spawn: Option<Vec3>, pub glide_held: bool,
+    /// Whom they are talking to, and the place a chart points at.
+    pub talk: Option<u32>, pub mark: Option<Vec3>,
     /// Nobody sits here; only ever true for the server's own seat.
     pub vacant: bool,
     /// Lying in bed, waiting for everyone else.
@@ -24,7 +26,7 @@ impl Event {
     /// Where it happened, for things in the world.
     pub fn place(&self) -> Option<Vec3> {
         match self {
-            Event::Chop { at } | Event::Gathered { at } | Event::Built { at } | Event::Dismantled { at } | Event::Collapsed { at, .. } | Event::HitCreature { at, .. } | Event::Killed { at, .. } | Event::Bell { at } | Event::Stomp { at } => Some(*at),
+            Event::Chop { at } | Event::Gathered { at } | Event::Built { at } | Event::Dismantled { at } | Event::Collapsed { at, .. } | Event::HitCreature { at, .. } | Event::Killed { at, .. } | Event::Bell { at } | Event::Stomp { at } | Event::Dug { at, .. } | Event::Blast { at, .. } | Event::Split { at } | Event::Smashed { at } | Event::Spat { at } => Some(*at),
             Event::TreeLanded { from, to } => Some((*from + *to) / 2.0),
             _ => None,
         }
@@ -32,7 +34,8 @@ impl Event {
     /// Concerns only the player who caused it, not everyone nearby.
     pub fn personal(&self) -> bool {
         matches!(self, Event::WrongTool { .. } | Event::Hurt(_) | Event::Picked { .. } | Event::Gathered { .. } | Event::Crafted { .. } | Event::Ate | Event::Full | Event::NoRoom | Event::Refused(_) | Event::OpenChest | Event::OpenCraft
-            | Event::SpawnSet | Event::Slept | Event::LieDown | Event::NeedsRoof | Event::Died | Event::Swung | Event::Shot | Event::Blocked { .. })
+            | Event::SpawnSet | Event::Slept | Event::LieDown | Event::NeedsRoof | Event::Died | Event::Swung | Event::Shot | Event::Blocked { .. }
+            | Event::OpenTalk | Event::Traded { .. } | Event::Marked | Event::Cold)
     }
 }
 
@@ -47,7 +50,7 @@ impl Sim {
     fn swap(&mut self, seat: usize) {
         let s = &mut self.others[seat - 1];
         macro_rules! swap { ($($f:ident),*) => { $(std::mem::swap(&mut self.$f, &mut s.$f);)* } }
-        swap!(id, key, name, player, bag, selected, build, chest, spawn, glide_held, vacant, asleep);
+        swap!(id, key, name, player, bag, selected, build, chest, spawn, glide_held, vacant, asleep, talk, mark);
     }
     /// Run rules with another player in the place of `self.player`. Their personal events go to their own list.
     pub fn seated<T>(&mut self, seat: usize, run: impl FnOnce(&mut Self) -> T) -> T {
@@ -82,6 +85,7 @@ impl Sim {
     pub fn leave(&mut self, id: u32) {
         let Some(i) = self.others.iter().position(|s| s.id == id) else { return };
         let mut s = self.others.remove(i);
+        s.talk = None;
         (s.chest, s.asleep, s.glide_held, s.build.ghost, s.build.target) = (None, false, false, None, None);
         s.player.vel = Vec3::ZERO;
         s.events.clear();
@@ -92,7 +96,7 @@ impl Sim {
     }
     pub fn fresh_seat(&self, key: &str) -> Seat {
         let pos = Vec3::new(0.0, self.ground(Vec3::ZERO), 0.0);
-        Seat { id: 0, key: key.to_owned(), name: String::new(), player: Player::new(pos), bag: Inventory::default(), selected: 0, build: BuildMode::default(), chest: None, spawn: None, glide_held: false, vacant: false, asleep: false, events: vec![] }
+        Seat { id: 0, key: key.to_owned(), name: String::new(), player: Player::new(pos), bag: Inventory::default(), selected: 0, build: BuildMode::default(), chest: None, spawn: None, talk: None, mark: None, glide_held: false, vacant: false, asleep: false, events: vec![] }
     }
 
     /// May the player with this key change what `owner` built? Everybody may change what is nobody's.
@@ -121,6 +125,8 @@ impl Sim {
         if !self.present().is_empty() { self.update_creatures(dt); }
         self.fly_arrows(dt);
         self.fall_trees(dt);
+        self.roll_logs(dt);
+        self.burn_fuses(dt);
         self.collect(dt);
         for seat in self.present() { if self.player_at(seat).hp <= 0.0 { self.seated(seat, Self::wake); } }
     }

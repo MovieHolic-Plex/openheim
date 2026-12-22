@@ -30,6 +30,8 @@ impl Herd {
         }).collect();
         Self { rigs, motion: HashMap::new() }
     }
+    /// The body of a kind, for those who move like people.
+    pub fn skin(&self, kind: &str) -> Option<&Arc<Skin>> { self.rigs.get(kind).map(|r| &r.skin) }
     /// New bodies after a content edit; movement carries on.
     pub fn reload(&mut self, gpu: &Gpu, content: &Content) { self.rigs = Self::new(gpu, content).rigs; }
 
@@ -50,7 +52,7 @@ impl Herd {
     }
 
     pub fn draw(&self, f: &mut Frame, sim: &Sim, eye: Vec3) {
-        let mut near: Vec<(f32, &Creature)> = sim.creatures.iter().map(|c| (c.pos.distance(eye), c)).filter(|c| c.0 < FAR).collect();
+        let mut near: Vec<(f32, &Creature)> = sim.creatures.iter().map(|c| (c.pos.distance(eye), c)).filter(|c| c.0 < FAR && sim.content.creatures.get(&c.1.kind).is_some_and(|d| d.temper != Temper::Folk)).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, c) in near.into_iter().take(MAX) {
             let (Some(rig), Some(def)) = (self.rigs.get(&c.kind), sim.content.creatures.get(&c.kind)) else { continue };
@@ -58,7 +60,7 @@ impl Herd {
             let life = (1.0 - c.dying * 1.7).max(0.0);
             let pulse = 1.0 + 1.6 * m.wind * m.wind + 0.5 * m.hit;
             f.body(&rig.skin, joints(rig, c, &m, def, sim), Look { tint: Vec3::splat(1.0 - 0.45 * (1.0 - life)), flash: c.flash, glow: life * pulse, mud: MUD });
-            if let Some(color) = def.light { f.light(c.pos + Vec3::Y * def.height * 0.55, 4.0 + def.height * 1.6, color * life * pulse); }
+            if let Some(color) = def.light { f.light(def.lamp.map_or(c.pos + Vec3::Y * def.height * 0.55, |l| c.pos + Quat::from_rotation_y(c.yaw) * l * def.scale), 4.0 + def.height * 1.6, color * life * pulse); }
         }
     }
 }
@@ -72,7 +74,7 @@ fn joints(rig: &Rig, c: &Creature, m: &Motion, def: &CreatureDef, sim: &Sim) -> 
     let boss = def.temper == Temper::Boss;
     let fall = if boss { c.dying / 0.6 } else { c.dying / 0.5 }.clamp(0.0, 1.0);
     let beat = Beat { t: sim.time, seed: c.seed, pace: smooth(c.pace), gait: c.gait, wind: m.wind, hit: m.hit, spin: m.spin, stun: m.stun, fall, attack: m.attack.and_then(|i| def.attacks.get(i)) };
-    let (own, parts) = pose(&c.kind, &beat);
+    let (own, parts) = pose(def.moves.as_deref().unwrap_or(&c.kind), &beat);
 
     // Stand on the slope, flinch away from blows, sink once the body has come to rest.
     let r = def.radius * 0.8;
@@ -86,7 +88,7 @@ fn joints(rig: &Rig, c: &Creature, m: &Motion, def: &CreatureDef, sim: &Sim) -> 
     let shove = v(away.x, 0.0, away.y).normalize_or_zero() * kick * 0.16;
     let dizzy = v((sim.time * 5.0).cos() * 0.06, 0.0, (sim.time * 10.0).sin() * 0.15) * m.stun * heft.max(0.3);
     let root = Mat4::from_rotation_translation(level * Quat::from_rotation_y(c.yaw), c.pos - Vec3::Y * sink + shove)
-        * Mat4::from_scale_rotation_translation(v(1.0 + kick * 0.14, 1.0 - kick * 0.2, 1.0 + kick * 0.14), Quat::from_euler(EulerRot::YXZ, 0.0, -kick * 0.28 + dizzy.x, dizzy.z), Vec3::ZERO) * own;
+        * Mat4::from_scale_rotation_translation(v(1.0 + kick * 0.14, 1.0 - kick * 0.2, 1.0 + kick * 0.14), Quat::from_euler(EulerRot::YXZ, 0.0, -kick * 0.28 + dizzy.x, dizzy.z), Vec3::ZERO) * Mat4::from_scale(Vec3::splat(def.scale)) * own;
 
     let mut world: Vec<Mat4> = Vec::with_capacity(rig.rest.len());
     for (i, name) in rig.names.iter().enumerate() {
@@ -195,6 +197,58 @@ fn pose(kind: &str, b: &Beat) -> (Mat4, Vec<Part<'static>>) {
                 let buckle = topple((b.fall * 1.35 - i as f32 * 0.09).clamp(0.0, 1.0));
                 set(name, v(0.0, step + front * 0.95 * w - buckle * 1.75, front * 0.05 * w), v(phase.sin() * 0.3 * b.pace * alive - front * (0.62 * w - 0.3 * hit) - sz * 1.15 * buckle, 0.0, sx * (1.05 * buckle + 0.06 * call * w)), one);
             }
+            Mat4::IDENTITY
+        }
+        "beast" => {
+            // Lunge: sinks back on its haunches, then stretches out. Anything else is a toss of the head.
+            let lunge = b.attack.is_some_and(|a| a.kind == AttackKind::Lunge);
+            let l = f32::from(u8::from(lunge));
+            let still = (1.0 - b.pace) * alive;
+            let run = b.gait * 1.5;
+            let bound = run.sin().abs() * b.pace * alive;
+            let graze = smooth((t * 0.31).sin() * 2.2 - 0.6) * still * (1.0 - w);
+            let breath = (t * 1.8).sin() * 0.012 * alive;
+            set("body", v(shiver * 0.02, bound * 0.09 + breath - (0.12 * l + 0.03) * w + 0.08 * hit * l, (-0.2 * w + 0.32 * hit) * l), v(run.cos() * 0.07 * b.pace * alive + (0.12 * w - 0.1 * hit) * l, 0.0, b.gait.sin() * 0.025 * b.pace), one);
+            set("neck", zero, v(graze * 0.75 - 0.1 * b.pace - 0.35 * w + 0.75 * hit * (1.0 - 0.6 * l) + 0.35 * down, (t * 0.6).sin() * 0.3 * still * (1.0 - graze), 0.0), one);
+            set("head", zero, v(graze * 0.35 + 0.35 * w - 0.3 * hit * (1.0 - l), (t * 0.6 + 0.5).sin() * 0.2 * still * (1.0 - graze), 0.0), one);
+            set("jaw", zero, v(0.1 + 0.45 * w * (1.0 - hit) + 0.5 * hit * l - 0.45 * smooth(hit * 2.0 - 1.0) * l + 0.25 * down, 0.0, 0.0), one);
+            set("tail", zero, v(-0.35 * b.pace - 0.3 * w, (t * 2.3).sin() * 0.25 * alive + b.gait.sin() * 0.2 * b.pace, 0.0), one);
+            // Trot: legs across from each other move together.
+            for (i, name) in ["legFL", "legFR", "legBL", "legBR"].into_iter().enumerate() {
+                let phase = run + if i == 0 || i == 3 { 0.0 } else { PI };
+                let step = phase.cos().max(0.0) * b.pace * alive;
+                let front = if i < 2 { 1.0 } else { -1.0 };
+                let reach = l * (0.45 * w * front - 0.75 * hit * front);
+                set(name, v(0.0, step * 0.12 - (0.12 * l + 0.03) * w, (-0.2 * w + 0.32 * hit) * l), v(phase.sin() * -0.62 * b.pace * alive + reach - front * 0.35 * down, 0.0, 0.0), one);
+            }
+            about(v(-0.28, 0.1, 0.0), v(0.0, 0.0, 1.45 * down))
+        }
+        "hulk" => {
+            let sweep = b.attack.is_some_and(|a| a.kind == AttackKind::Lunge || a.kind == AttackKind::Spit);
+            let k = f32::from(u8::from(sweep));
+            let sway = b.gait.sin() * b.pace * alive;
+            let breath = (t * 1.1).sin() * 0.02 * alive;
+            set("body", v(sway * 0.05, breath + (b.gait * 2.0).cos() * 0.05 * b.pace - 0.08 * w - 0.12 * hit, 0.0), v(0.08 + 0.1 * b.pace - 0.32 * w + 0.5 * hit, -0.3 * w * (1.0 - k) + 0.35 * hit * (1.0 - k), sway * 0.09 + shiver * 0.03), v(1.0, 1.0 + breath, 1.0));
+            set("head", zero, v(-0.1 + 0.15 * w - 0.2 * hit + 0.25 * down, (t * 0.7).sin() * 0.22 * (1.0 - b.pace) * alive, -sway * 0.06), one);
+            // The right arm does the hitting; both go up when it throws itself forward.
+            set("armR", zero, v(-sway * 0.45 - 2.3 * w + 1.25 * hit - 0.4 * down, 0.0, -0.12 - 0.3 * w), one);
+            set("armL", zero, v(sway * 0.45 - (0.5 + 1.8 * k) * w + 0.9 * hit * k - 0.4 * down, 0.0, 0.12 + 0.25 * w), one);
+            for (name, side) in [("legL", 1.0), ("legR", -1.0f32)] {
+                let phase = b.gait + if side > 0.0 { 0.0 } else { PI };
+                set(name, v(0.0, phase.cos().max(0.0) * 0.14 * b.pace * alive, 0.0), v(-phase.sin() * 0.5 * b.pace * alive, 0.0, 0.0), one);
+            }
+            // It falls backward, all of it at once.
+            about(v(0.0, 0.05, -0.3), v(-1.5 * down, 0.0, 0.1 * down))
+        }
+        "drifter" => {
+            let drift = (t * 1.6).sin() * 0.07 * alive;
+            let beat = (t * (3.2 + 5.0 * b.pace)).sin();
+            let flap = beat * (0.24 + 0.3 * b.pace) * alive - 0.5 * w + 0.7 * hit;
+            set("body", v(0.0, drift - 1.25 * down, -0.25 * w + 0.2 * hit), v(0.22 * b.pace - 0.4 * w + 0.35 * hit + 0.6 * down, 0.0, (t * 0.9).sin() * 0.08 * alive + shiver * 0.04), v(1.0 + 0.1 * w, 1.0 + 0.12 * w - 0.4 * down, 1.0 + 0.1 * w));
+            set("lure", zero, v((t * 1.3).sin() * 0.14 - 0.5 * w + 0.8 * hit, (t * 0.8).sin() * 0.2, 0.0), Vec3::splat(1.0 + 0.5 * w));
+            set("finL", zero, v(0.0, 0.0, flap - 0.9 * down), one);
+            set("finR", zero, v(0.0, 0.0, -flap + 0.9 * down), one);
+            set("tail", zero, v((t * 1.9).sin() * 0.16 * alive - 0.2 * b.pace, (t * 1.2).sin() * 0.22 * alive, 0.0), one);
             Mat4::IDENTITY
         }
         _ => about(zero, v(0.0, 0.0, 1.5 * down)),

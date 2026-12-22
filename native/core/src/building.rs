@@ -19,6 +19,8 @@ pub struct Piece {
     pub store: Option<Inventory>,
     /// Key of the player who built it; empty when it is everyone's. In a mirror, the number the server uses for them.
     pub owner: String,
+    /// World time when its crop was planted.
+    pub born: f32,
     lo: Vec3, hi: Vec3,
 }
 impl Piece {
@@ -43,7 +45,7 @@ impl Building {
     fn make(&self, c: &Content, kind: &str, pos: Vec3, yaw: f32) -> Piece {
         let d = &c.pieces[kind];
         let store = (d.action.as_deref() == Some("chest")).then(|| Inventory { slots: vec![None; CHEST_SLOTS] });
-        let mut p = Piece { id: self.next, kind: kind.into(), pos, yaw, hp: d.hp, support: 0.0, open: false, store, owner: String::new(), lo: Vec3::INFINITY, hi: Vec3::NEG_INFINITY };
+        let mut p = Piece { id: self.next, kind: kind.into(), pos, yaw, hp: d.hp, support: 0.0, open: false, store, owner: String::new(), born: 0.0, lo: Vec3::INFINITY, hi: Vec3::NEG_INFINITY };
         for [x, y, z, w, h, d] in &d.boxes { for sx in [-0.5, 0.5] { for sz in [-0.5, 0.5] { for sy in [-0.5, 0.5] {
             let q = p.world(Vec3::new(x + w * sx, y + h * sy, z + d * sz));
             p.lo = p.lo.min(q); p.hi = p.hi.max(q);
@@ -89,6 +91,12 @@ impl Building {
     pub fn remove(&mut self, c: &Content, ground: Ground, id: u32) -> Vec<Piece> {
         let Some(i) = self.list.iter().position(|p| p.id == id) else { return vec![] };
         let mut lost = vec![self.list.remove(i)];
+        lost.extend(self.settle(c, ground));
+        lost
+    }
+    /// Takes away whatever no longer stands, after the ground or a piece has gone.
+    pub fn settle(&mut self, c: &Content, ground: Ground) -> Vec<Piece> {
+        let mut lost = vec![];
         self.solve(c, ground);
         // Support never flows out of a weak piece upward again, so one pass settles it; loop for safety.
         while self.list.iter().any(|p| p.support < COLLAPSE) {

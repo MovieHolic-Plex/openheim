@@ -245,7 +245,7 @@ fn the_door_is_guarded() {
     // The same player from a second window takes over instead of being locked out.
     assert_eq!(enter("sesame", "key-0123456789-a").state, State::Playing);
     // Noise, silence and absurd lengths do no harm.
-    for noise in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"OPNH\x03\0\0\0\xff\xff\xff\xff", b"OPNH\x03\0\0\0\x02\0\0\0\x09\x09", b"OPNH\x63\0\0\0"] { TcpStream::connect(&server.address).unwrap().write_all(noise).unwrap(); }
+    for noise in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"OPNH\x04\0\0\0\xff\xff\xff\xff", b"OPNH\x04\0\0\0\x02\0\0\0\x09\x09", b"OPNH\x63\0\0\0"] { TcpStream::connect(&server.address).unwrap().write_all(noise).unwrap(); }
     std::thread::sleep(Duration::from_millis(200));
     assert!(ask(&server.address).is_ok());
     assert!(matches!(ask("127.0.0.1:1"), Err(Why::Unreachable(_))));
@@ -361,4 +361,41 @@ fn nobody_outruns_the_clock() {
     while clock.elapsed().as_secs_f32() < 2.0 { for _ in 0..4 { ann.frame(AHEAD, 0.016); } std::thread::sleep(Duration::from_millis(16)); }
     let far = server.host().sim.others[0].player.pos.distance(start);
     assert!(far < 4.3 * 3.4, "{far} m in two seconds");
+}
+
+#[test]
+fn holes_trunks_and_travellers_are_shared() {
+    let server = Server::quiet();
+    let (mut ann, mut bob) = (Player::join(&server.address, "Ann"), Player::join(&server.address, "Bob"));
+    let spot = Vec3::new(0.0, 0.0, 13.0);
+    {
+        let mut h = server.host();
+        let (c, y) = (h.sim.content.clone(), h.sim.ground(spot));
+        for s in &mut h.sim.others { s.player.pos = spot.with_y(y) + if s.name == "Ann" { Vec3::ZERO } else { Vec3::X * 3.0 }; }
+        let ann = h.sim.others.iter_mut().find(|s| s.name == "Ann").unwrap();
+        for (item, n) in [("shovel", 1), ("oldcoin", 20)] { ann.bag.add(&c, item, n); }
+        h.sim.fell(spot.with_y(y) + Vec3::new(-9.0, 0.0, 6.0), 0.0, "");
+        let i = h.sim.spawn_creature("peddler", spot + Vec3::Z * -2.0);
+        h.sim.creatures[i].mood_left = 100.0;
+    }
+    together(&mut [(&mut ann, IDLE), (&mut bob, IDLE)], 0.5);
+    let dig = |p: &Player| { let eye = p.sim.player.pos + Vec3::new(0.0, 2.2, -1.0); Input { attack: true, aim: Some((eye, (p.sim.player.pos + Vec3::Z * 1.3 - eye).normalize())), ..IDLE } };
+    let input = dig(&ann);
+    together(&mut [(&mut ann, input), (&mut bob, IDLE)], 2.5);
+    together(&mut [(&mut ann, IDLE), (&mut bob, IDLE)], 1.5);
+    let truth = server.host().sim.terrain.changes().len();
+    assert!(truth > 0 && ann.sim.bag.count("soil") > 0);
+    for p in [&ann, &bob] { assert_eq!((p.sim.terrain.changes().len(), p.sim.logs.len()), (truth, 1)); }
+    // Whoever comes later finds the same hole.
+    let cat = Player::join(&server.address, "Cat");
+    let (mut a, mut b) = (cat.sim.terrain.changes(), server.host().sim.terrain.changes());
+    a.sort_unstable(); b.sort_unstable();
+    assert_eq!(a, b);
+    // Talking and trading go through the server.
+    ann.frame(Input { interact: true, ..IDLE }, 0.016);
+    together(&mut [(&mut ann, IDLE), (&mut bob, IDLE)], 0.4);
+    assert!(ann.sim.talk.is_some() && ann.events.contains(&Event::OpenTalk));
+    ann.sim.trade(0);
+    together(&mut [(&mut ann, IDLE), (&mut bob, IDLE)], 0.4);
+    assert_eq!((ann.sim.bag.count("chart"), ann.sim.bag.count("oldcoin")), (1, 12));
 }

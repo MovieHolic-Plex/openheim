@@ -7,17 +7,23 @@ use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Temper { Timid, Hostile, Boss }
+pub enum Temper { Timid, Hostile, Boss, /// Travellers: they come by, talk, trade and go on.
+    Folk }
+/// What a traveller offers: gives `get` for everything in `give`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Trade { pub give: IndexMap<String, u32>, pub get: (String, u32) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum AttackKind { Melee, Lunge, Ring, Summon }
+pub enum AttackKind { Melee, Lunge, Ring, Summon, /// Something flies at the player.
+    Spit }
 
 /// One attack: wind up (readable), strike, recover. Seconds.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Attack {
     pub kind: AttackKind, pub range: f32, pub windup: f32, pub active: f32, pub recover: f32,
     #[serde(default)] pub damage: f32, #[serde(default)] pub reach: f32, #[serde(default)] pub speed: f32, #[serde(default)] pub stomp: bool,
-    pub what: Option<String>, #[serde(default)] pub count: u32, #[serde(default)] pub cooldown: f32,
+    pub what: Option<String>, /// What it spits burns.
+    #[serde(default)] pub burns: bool, #[serde(default)] pub count: u32, #[serde(default)] pub cooldown: f32,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Spawn { pub biomes: Vec<String>, pub day: f32, pub night: f32, pub group: u32, #[serde(rename = "highlandDay")] pub highland_day: Option<f32> }
@@ -28,7 +34,20 @@ pub struct CreatureDef {
     pub name: [String; 2],
     pub hp: f32, pub speed: f32, pub radius: f32, pub height: f32, pub temper: Temper, #[serde(default)] pub sight: f32,
     #[serde(default)] pub drops: IndexMap<String, [u32; 2]>, pub spawn: Option<Spawn>, #[serde(default)] pub attacks: Vec<Attack>, pub light: Option<Vec3>,
+    /// Floats this high above ground and water.
+    #[serde(default)] pub hover: f32,
+    /// Moves like this: "beast", "hulk", "drifter", or the name of another creature.
+    pub moves: Option<String>,
+    /// Drawn this much larger than its body file.
+    #[serde(default = "whole")] pub scale: f32,
+    /// Where its light sits on the body; without it, a little above the middle.
+    pub lamp: Option<Vec3>,
+    /// Calls others of its kind when hurt.
+    #[serde(default)] pub pack: bool,
+    /// Travellers only: things they say, [Korean, English], and what they trade.
+    #[serde(default)] pub lines: Vec<[String; 2]>, #[serde(default)] pub trades: Vec<Trade>,
 }
+fn whole() -> f32 { 1.0 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mood { #[default] Idle, Flee, Chase }
@@ -43,6 +62,8 @@ pub struct Creature {
     pub attack: Option<usize>, pub wind: f32, pub strike: f32,
     /// 1 right after being hit, fading out; seconds of stagger left; 0 alive, 0..1 while dying.
     pub flash: f32, pub stun: f32, pub dying: f32,
+    /// Seconds it keeps burning.
+    pub burn: f32,
     /// Random 0..10, to keep animations out of step.
     pub seed: f32,
     /// Id of the player it is after.
@@ -67,7 +88,13 @@ impl Creature {
 pub struct Ring { pub pos: Vec3, pub r: f32, pub damage: f32, /// Players it has already passed.
     pub hit: Vec<u32> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Arrow { pub pos: Vec3, pub vel: Vec3, pub damage: f32, pub stuck: bool, pub life: f32 }
+pub struct Arrow { pub kind: Missile, /// Key of whoever shot it.
+    #[serde(skip)] pub by: String, pub pos: Vec3, pub vel: Vec3, pub damage: f32, pub stuck: bool, pub life: f32 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Missile { #[default] Arrow, /// Sets its target on fire.
+    FireArrow, Spit, Ember, Firepot }
+impl Missile { pub fn hostile(self) -> bool { matches!(self, Self::Spit | Self::Ember) } }
 
 const MOST: usize = 14;
 const MOST_OF_A_KIND: usize = 5;
@@ -77,9 +104,9 @@ const SPAWN_EVERY: f32 = 1.6;
 /// Metres per second at which a shock wave spreads.
 pub const RING_SPEED: f32 = 11.0;
 
-fn ease(rate: f32, dt: f32) -> f32 { (rate * dt).min(1.0) }
-fn turn(yaw: &mut f32, to: f32, k: f32) { *yaw += angle_diff(*yaw, to) * k.min(1.0); }
-fn bearing(from: Vec3, to: Vec3) -> f32 { (to.x - from.x).atan2(to.z - from.z) }
+pub(crate) fn ease(rate: f32, dt: f32) -> f32 { (rate * dt).min(1.0) }
+pub(crate) fn turn(yaw: &mut f32, to: f32, k: f32) { *yaw += angle_diff(*yaw, to) * k.min(1.0); }
+pub(crate) fn bearing(from: Vec3, to: Vec3) -> f32 { (to.x - from.x).atan2(to.z - from.z) }
 
 impl Sim {
     /// Put a creature on the ground. Returns its index in `creatures`.
@@ -102,10 +129,10 @@ impl Sim {
         at.y = self.ground(at);
         let (x, z) = (f64::from(at.x), f64::from(at.z));
         let home = self.spawn.iter().chain(self.others.iter().filter_map(|o| o.spawn.as_ref())).any(|s| s.distance(at) < 30.0) || self.nearest(at).is_some_and(|i| self.player_at(i).pos.distance(at) < 30.0);
-        if at.y < 1.0 || at.xz().length() < 30.0 || home || self.terrain.ring_distance(x, z) < 30.0 || self.building.near(at, 18.0).next().is_some() { return; }
         let biome = self.terrain.biome(x, z, self.terrain.height(x, z)).key();
+        if at.y < if biome == "fen" { -0.3 } else { 1.0 } || at.xz().length() < 30.0 || home || self.terrain.ring_distance(x, z) < 30.0 || self.building.near(at, 18.0).next().is_some() { return; }
         let content = self.content.clone();
-        let options: Vec<(&String, &Spawn)> = content.creatures.iter().filter_map(|(k, d)| Some((k, d.spawn.as_ref().filter(|s| s.biomes.iter().any(|b| b == biome))?))).collect();
+        let options: Vec<(&String, &Spawn)> = content.creatures.iter().filter(|(_, d)| d.temper != Temper::Folk).filter_map(|(k, d)| Some((k, d.spawn.as_ref().filter(|s| s.biomes.iter().any(|b| b == biome))?))).collect();
         if options.is_empty() { return; }
         let (kind, s) = options[(self.rng.next() * options.len() as f64) as usize];
         let chance = if self.is_night() { s.night } else { s.highland_day.filter(|_| biome == "highland").unwrap_or(s.day) };
@@ -118,7 +145,7 @@ impl Sim {
         let content = self.content.clone();
         let luck = self.rng.range(0.9, 1.1);
         let c = &mut self.creatures[i];
-        if !c.alive() { return; }
+        if !c.alive() || content.creatures[&c.kind].temper == Temper::Folk { return; }
         let def = &content.creatures[&c.kind];
         let timid = def.temper == Temper::Timid;
         let open = c.stun > 0.0 || (!timid && c.mood == Mood::Idle);
@@ -129,7 +156,9 @@ impl Sim {
         let at = c.pos + Vec3::Y * def.height * 0.6;
         let dead = c.hp <= 0.0;
         if dead { c.dying = 0.001; c.attack = None; (c.wind, c.strike) = (0.0, 0.0); }
+        let (kind, near) = (c.kind.clone(), c.pos);
         self.events.push(Event::HitCreature { at, amount });
+        if def.pack { for o in self.creatures.iter_mut().filter(|o| o.kind == kind && o.alive() && o.pos.distance(near) < 16.0) { (o.mood, o.mood_left) = (Mood::Chase, 6.0); } }
         if !dead { return; }
         let (kind, pos) = (self.creatures[i].kind.clone(), self.creatures[i].pos);
         self.events.push(Event::Killed { kind, at: pos });
@@ -141,7 +170,7 @@ impl Sim {
 
     pub(crate) fn update_creatures(&mut self, dt: f32) {
         self.spawn_wait -= dt;
-        if self.spawning && self.spawn_wait < 0.0 { self.spawn_wait = SPAWN_EVERY; self.try_spawn(); }
+        if self.spawning && self.spawn_wait < 0.0 { self.spawn_wait = SPAWN_EVERY; self.try_spawn(); self.try_visit(SPAWN_EVERY); }
         let content = self.content.clone();
         // Summoned creatures join at the end of the list and start next tick.
         for i in 0..self.creatures.len() {
@@ -150,12 +179,17 @@ impl Sim {
             if c.alive() {
                 // It turns to whoever is closest, but finishes a blow it has begun.
                 let seat = self.seat_of(c.target).filter(|s| c.attack.is_some() && self.present().contains(s)).or_else(|| self.nearest(c.pos)).expect("someone is playing");
-                self.seated(seat, |s| { c.target = s.id; s.live(&mut c, def, i, dt); });
+                self.seated(seat, |s| { c.target = s.id; if def.temper == Temper::Folk { s.visit(&mut c, def, dt); } else { s.live(&mut c, def, i, dt); } });
             } else { c.flash = (c.flash - dt * 6.0).max(0.0); c.dying += dt * if def.temper == Temper::Boss { 0.35 } else { 1.3 }; }
+            let burn = if c.alive() { c.burn } else { 0.0 };
+            c.burn = (c.burn - dt).max(0.0);
+            let from = c.pos;
             self.creatures[i] = c;
+            // Twice a second the fire bites.
+            if burn > 0.0 && (burn * 2.0).floor() != ((burn - dt) * 2.0).floor() { self.hit_creature(i, 3.0, from, 0.0); }
         }
         let players: Vec<Vec3> = self.present().into_iter().map(|i| self.player_at(i).pos).collect();
-        self.creatures.retain(|c| c.dying < 1.0 && (content.creatures[&c.kind].temper == Temper::Boss || players.iter().any(|p| c.pos.xz().distance(p.xz()) < FAR)));
+        self.creatures.retain(|c| c.dying < 1.0 && !(content.creatures[&c.kind].temper == Temper::Folk && c.mood_left < -40.0) && (content.creatures[&c.kind].temper == Temper::Boss || players.iter().any(|p| c.pos.xz().distance(p.xz()) < FAR)));
         self.roll_rings(dt);
     }
 
@@ -199,9 +233,9 @@ impl Sim {
         c.vel *= (-dt * 5.0).exp();
         let next = c.pos + Vec3::new(step.x, 0.0, step.y);
         let h = self.ground(next);
-        // No swimming and no climbing cliffs.
-        if h > -0.6 && h - c.pos.y < 1.6 { c.pos = next; } else if c.mood == Mood::Idle { c.heading = c.yaw + 2.0; }
-        if !boss { for q in self.props_near(c.pos, 2.0) {
+        // No swimming and no climbing cliffs, unless it floats.
+        if def.hover > 0.0 || (h > -0.6 && h - c.pos.y < 1.6) { c.pos = next; } else if c.mood == Mood::Idle { c.heading = c.yaw + 2.0; }
+        if !boss && def.hover == 0.0 { for q in self.props_near(c.pos, 2.0) {
             let (r, away) = (self.content.props[&q.kind].radius * q.scale, c.pos.xz() - q.pos.xz());
             if r > 0.0 && away.length() < r + 0.4 { let push = away.normalize_or(Vec2::X) * (r + 0.4 - away.length()); c.pos += Vec3::new(push.x, 0.0, push.y); }
         } }
@@ -211,7 +245,8 @@ impl Sim {
             if away.length() < r { let push = away.normalize_or(Vec2::X) * (r - away.length()) * 0.5; c.pos += Vec3::new(push.x, 0.0, push.y); }
         }
         let (floor, _) = self.building.collide(&self.content, &mut c.pos, def.radius.min(0.9), def.height);
-        c.pos.y += (self.ground(c.pos).max(floor) - c.pos.y) * ease(12.0, dt);
+        let rest = if def.hover > 0.0 { self.ground(c.pos).max(floor).max(0.0) + def.hover + (self.time * 1.1 + c.seed).sin() * 0.25 } else { self.ground(c.pos).max(floor) };
+        c.pos.y += (rest - c.pos.y) * ease(12.0, dt);
         c.pace += ((speed / def.speed).min(1.0) - c.pace) * ease(8.0, dt);
         c.gait += speed * dt * if boss { 1.1 } else { 2.4 };
     }
@@ -253,6 +288,18 @@ impl Sim {
         if a.stomp && c.strike > 0.5 && !c.stomped { c.stomped = true; self.events.push(Event::Stomp { at: c.pos }); }
         if c.landed { return if a.kind == AttackKind::Lunge { a.speed } else { 0.0 }; }
         match a.kind {
+            AttackKind::Spit => {
+                c.landed = true;
+                let from = c.pos + Vec3::Y * def.height * 0.7 + { let f = forward(c.yaw) * (def.radius + 0.2); Vec3::new(f.x, 0.0, f.y) };
+                for n in 0..a.count.max(1) {
+                    let to = me + Vec3::Y * 0.9 - from;
+                    // Aimed a little high, since it falls on the way.
+                    let t = to.length() / a.speed;
+                    let wide = if n == 0 { 0.0 } else { self.rng.range(-3.0, 3.0) };
+                    self.arrows.push(Arrow { kind: if a.burns { Missile::Ember } else { Missile::Spit }, by: String::new(), pos: from, vel: to.normalize_or(Vec3::Z) * a.speed + Vec3::Y * (4.5 * t) + Vec3::new(wide, 0.0, wide), damage: a.damage, stuck: false, life: 5.0 });
+                }
+                self.events.push(Event::Spat { at: from });
+            }
             AttackKind::Ring => { c.landed = true; self.rings.push(Ring { pos: c.pos, r: 2.0, damage: a.damage, hit: vec![] }); self.events.push(Event::Stomp { at: c.pos }); }
             AttackKind::Summon => {
                 c.landed = true;
@@ -293,7 +340,7 @@ impl Sim {
     }
 
     /// First thing under the crosshair, so arrows leaving the player meet it.
-    fn aimed_at(&self, eye: Vec3, dir: Vec3) -> Vec3 {
+    pub(crate) fn aimed_at(&self, eye: Vec3, dir: Vec3) -> Vec3 {
         let mut t = eye.distance(self.player.pos + Vec3::Y * 1.45) + 1.0;
         while t < 60.0 {
             let p = eye + dir * t;
@@ -307,7 +354,8 @@ impl Sim {
         let f = forward(self.player.yaw);
         let ahead = Vec3::new(f.x, 0.0, f.y);
         let dir = aim.map_or(ahead, |(eye, dir)| (self.aimed_at(eye, dir) - from).normalize_or(ahead));
-        self.arrows.push(Arrow { pos: from + dir * 0.6, vel: dir * (14.0 + 32.0 * draw), damage: damage * (0.4 + draw * 0.8), stuck: false, life: 6.0 });
+        let kind = if self.held().and_then(|i| self.content.items[i].weapon).is_some_and(|w| w.burns) { Missile::FireArrow } else { Missile::Arrow };
+        self.arrows.push(Arrow { kind, by: self.key.clone(), pos: from + dir * 0.6, vel: dir * (14.0 + 32.0 * draw), damage: damage * (0.4 + draw * 0.8), stuck: false, life: 6.0 });
         self.events.push(Event::Shot);
     }
     pub(crate) fn fly_arrows(&mut self, dt: f32) {
@@ -322,13 +370,20 @@ impl Sim {
             for _ in 0..STEPS {
                 a.vel.y -= 9.0 * h;
                 a.pos += a.vel * h;
-                if let Some(i) = self.creatures.iter().position(|c| c.alive() && c.contains(&content.creatures[&c.kind], a.pos)) {
+                if a.kind.hostile() {
+                    let hit = self.present().into_iter().find(|&s| { let p = self.player_at(s).pos; p.xz().distance(a.pos.xz()) < 0.6 && a.pos.y > p.y - 0.1 && a.pos.y < p.y + 1.9 });
+                    if let Some(seat) = hit { let from = a.pos - a.vel; self.seated(seat, |s| s.hurt(a.damage, from, true)); a.life = 0.0; break; }
+                } else if let Some(i) = self.creatures.iter().position(|c| c.alive() && content.creatures[&c.kind].temper != Temper::Folk && c.contains(&content.creatures[&c.kind], a.pos)) {
+                    if a.kind == Missile::Firepot { self.explode(a.pos, a.damage, &a.by); a.life = 0.0; break; }
+                    if a.kind == Missile::FireArrow { self.creatures[i].burn = 4.0; }
                     self.hit_creature(i, a.damage, a.pos - a.vel, 0.7);
                     a.life = 0.0;
                     break;
                 }
                 let trunk = trunks.iter().any(|q| { let r = content.props[&q.kind].radius * q.scale; a.pos.xz().distance(q.pos.xz()) < r && a.pos.y < q.pos.y + 3.0 });
                 if trunk || a.pos.y < self.ground(a.pos) || self.building.at(&content, a.pos).is_some() {
+                    if a.kind == Missile::Firepot { self.explode(a.pos, a.damage, &a.by); }
+                    if !matches!(a.kind, Missile::Arrow | Missile::FireArrow) { a.life = 0.0; break; }
                     a.stuck = true;
                     // Some arrows survive and can be picked up again.
                     if self.rng.next() < 0.6 { a.life = 0.0; self.drop_item("arrow", 1, a.pos); }

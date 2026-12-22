@@ -17,7 +17,7 @@ enum Ground { Grass, Sand, Stone, Wood, Water }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sfx {
     Chop, Mine, Crash, Step(Ground), Land(Ground), Swim, Rustle, Pick, Craft, Eat, Knock, Dismantle, Collapse, Refuse, Creak { open: bool }, Lid, Hurt, Died,
-    Swing, Draw, Shot, Hit, Kill, Block, Perfect, Bell, Stomp, Sleep, Home, Victory,
+    Swing, Draw, Shot, Hit, Kill, Block, Perfect, Bell, Stomp, Sleep, Home, Victory, Dig, Boom, Spit, Coin,
 }
 
 /// One sound to start: loudness, position between the ears (-1..1), distance (0 near, 1 far) and pitch factor.
@@ -251,6 +251,10 @@ impl Synth {
                 for (r, len, vol) in [(0.5, 6.0, 0.26), (1.0, 5.0, 0.24), (1.004, 5.0, 0.16), (1.19, 3.8, 0.17), (1.5, 2.8, 0.09), (2.0, 2.6, 0.13), (2.74, 1.5, 0.07), (3.76, 0.8, 0.05), (5.3, 0.4, 0.03)] { v(tone(Sine, 116.5 * r, len, vol).room(0.35)); }
             }
             Sfx::Stomp => { v(tone(Sine, 78.0, 0.7, 0.85).to(27.0)); v(hiss(Low, 420.0, 0.6, 0.7).sweep(80.0)); for at in [0.12, 0.2, 0.31] { v(hiss(Band, 1200.0, 0.05, 0.14).at(at)); } }
+            Sfx::Dig => { v(hiss(Band, 1100.0, 0.12, 0.5).sweep(500.0).attack(0.02)); v(hiss(Low, 420.0, 0.14, 0.6).at(0.03)); v(tone(Sine, 110.0, 0.1, 0.35).to(60.0).at(0.03)); for (at, cut) in [(0.26, 1800.0), (0.33, 2300.0), (0.41, 1600.0)] { v(hiss(Band, cut, 0.06, 0.13).at(at)); } }
+            Sfx::Boom => { v(tone(Sine, 62.0, 1.3, 0.8).to(22.0)); v(hiss(Low, 900.0, 1.3, 0.8).sweep(70.0).room(0.4)); v(hiss(Band, 1800.0, 0.09, 0.5).sweep(500.0)); for (at, cut) in [(0.3, 1500.0), (0.44, 1900.0), (0.63, 1300.0), (0.85, 1700.0)] { v(hiss(Band, cut, 0.05, 0.12).at(at)); } }
+            Sfx::Spit => { v(hiss(Band, 700.0, 0.14, 0.6).sweep(1900.0).attack(0.02).q(1.5)); v(tone(Sine, 240.0, 0.16, 0.3).to(520.0)); v(tone(Sine, 130.0, 0.12, 0.25).to(80.0)); }
+            Sfx::Coin => for (at, hz) in [(0.0, 1568.0), (0.07, 2093.0), (0.17, 1760.0)] { v(tone(Fm(2.76, 0.8), hz, 0.32, 0.1).at(at).room(0.3)); },
             Sfx::Sleep => for (i, hz) in [440.0, 370.0, 293.7, 220.0, 293.7].into_iter().enumerate() { v(tone(Fm(2.0, 0.6), hz, 2.6, 0.14).at(i as f32 * 0.34).attack(0.02).room(0.7)); },
             Sfx::Home => for (i, hz) in [293.7, 440.0].into_iter().enumerate() { v(tone(Fm(2.0, 0.7), hz, 1.1, 0.15).at(i as f32 * 0.14).room(0.5)); },
             Sfx::Victory => { for (i, hz) in [293.7, 370.0, 440.0, 587.3, 740.0, 880.0].into_iter().enumerate() { v(tone(Fm(1.0, 1.2), hz, 2.4, 0.15).at(0.5 + i as f32 * 0.17).attack(0.01).room(0.6)); } v(tone(Saw, 146.8, 3.4, 0.07).at(0.5).held().attack(0.5).filter(Low, 700.0).vibrato(0.004).room(0.5)); }
@@ -611,6 +615,15 @@ impl Audio {
                 }
                 Event::Blocked { perfect } => self.own(if *perfect { Sfx::Perfect } else { Sfx::Block }, 0.8),
                 Event::Bell { at } => self.placed(sim, Sfx::Bell, *at, 1.0, 45.0),
+                Event::Dug { at, .. } => self.placed(sim, Sfx::Dig, *at, 0.7, 12.0),
+                Event::Blast { at, .. } => self.placed(sim, Sfx::Boom, *at, 1.0, 40.0),
+                Event::Split { at } => self.placed(sim, Sfx::Dismantle, *at, 0.9, 14.0),
+                Event::Smashed { at } => self.placed(sim, Sfx::Mine, *at, 0.7, 14.0),
+                Event::Spat { at } => self.placed(sim, Sfx::Spit, *at, 0.8, 16.0),
+                Event::OpenTalk => self.own(Sfx::Pick, 0.5),
+                Event::Traded { .. } => self.own(Sfx::Coin, 0.8),
+                Event::Marked => self.own(Sfx::Home, 0.6),
+                Event::Cold => self.own(Sfx::Refuse, 0.4),
                 Event::Stomp { at } => self.placed(sim, Sfx::Stomp, *at, 1.0, 20.0),
                 _ => {}
             }
@@ -655,7 +668,7 @@ fn underfoot(sim: &Sim) -> Ground {
     if pos.y < -0.05 { return Ground::Water; }
     if above > 0.25 { return Ground::Stone; }
     let (x, z) = (f64::from(pos.x), f64::from(pos.z));
-    match sim.terrain.biome(x, z, f64::from(pos.y)) { Biome::Shore => Ground::Sand, Biome::Highland => Ground::Stone, _ => Ground::Grass }
+    match sim.terrain.biome(x, z, f64::from(pos.y)) { Biome::Shore | Biome::Rime | Biome::Ash => Ground::Sand, Biome::Highland => Ground::Stone, _ => Ground::Grass }
 }
 
 fn surroundings(sim: &Sim) -> Scene {
@@ -685,7 +698,7 @@ fn surroundings(sim: &Sim) -> Scene {
     }
     let boss = |kind: &str| sim.content.creatures.get(kind).is_some_and(|d| d.temper == Temper::Boss);
     let danger = sim.creatures.iter().any(|c| c.hp > 0.0 && (boss(&c.kind) || (c.mood == Mood::Chase && c.pos.distance(pos) < 32.0)));
-    let forest = match sim.terrain.biome(f64::from(pos.x), f64::from(pos.z), f64::from(pos.y)) { Biome::Amberwood => 1.0, Biome::Meadow => 0.75, Biome::Shore => 0.35, Biome::Highland => 0.2 };
+    let forest = match sim.terrain.biome(f64::from(pos.x), f64::from(pos.z), f64::from(pos.y)) { Biome::Amberwood => 1.0, Biome::Meadow => 0.75, Biome::Shore => 0.35, Biome::Highland | Biome::Fen => 0.2, Biome::Rime | Biome::Ash => 0.0 };
     let weather = 0.5 + 0.3 * (sim.time * 0.021).sin() + 0.2 * (sim.time * 0.0083 + 1.0).sin();
     Scene {
         wind: (0.22 + 0.3 * weather + (pos.y.max(0.0) / 55.0).min(0.6) + 0.08 * night).min(1.0), surf, surf_pan: side,
@@ -701,10 +714,10 @@ mod tests {
     use super::*;
     use openheim_core::content::Content;
 
-    const EVERY: [Sfx; 39] = [
+    const EVERY: [Sfx; 43] = [
         Sfx::Chop, Sfx::Mine, Sfx::Crash, Sfx::Step(Ground::Grass), Sfx::Step(Ground::Sand), Sfx::Step(Ground::Stone), Sfx::Step(Ground::Wood), Sfx::Step(Ground::Water),
         Sfx::Land(Ground::Grass), Sfx::Land(Ground::Sand), Sfx::Land(Ground::Stone), Sfx::Land(Ground::Wood), Sfx::Land(Ground::Water), Sfx::Swim, Sfx::Rustle, Sfx::Pick, Sfx::Craft, Sfx::Eat, Sfx::Knock, Sfx::Dismantle, Sfx::Collapse,
-        Sfx::Refuse, Sfx::Creak { open: true }, Sfx::Creak { open: false }, Sfx::Lid, Sfx::Hurt, Sfx::Died, Sfx::Swing, Sfx::Draw, Sfx::Shot, Sfx::Hit, Sfx::Kill, Sfx::Block, Sfx::Perfect, Sfx::Bell, Sfx::Stomp, Sfx::Sleep, Sfx::Home, Sfx::Victory,
+        Sfx::Refuse, Sfx::Creak { open: true }, Sfx::Creak { open: false }, Sfx::Lid, Sfx::Hurt, Sfx::Died, Sfx::Swing, Sfx::Draw, Sfx::Shot, Sfx::Hit, Sfx::Kill, Sfx::Block, Sfx::Perfect, Sfx::Bell, Sfx::Stomp, Sfx::Sleep, Sfx::Home, Sfx::Victory, Sfx::Dig, Sfx::Boom, Sfx::Spit, Sfx::Coin,
     ];
 
     fn cue(sfx: Sfx) -> Cue { Cue { sfx, gain: 1.0, pan: 0.0, far: 0.0, pitch: 1.0 } }

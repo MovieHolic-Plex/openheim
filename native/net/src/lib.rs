@@ -11,12 +11,12 @@ mod web;
 pub mod wire;
 
 use glam::Vec3;
-use openheim_core::{creatures::{Arrow, Creature, Ring}, inventory::Stack, sim::{Drop, Event, Falling, Input, Player, Request}, terrain::PropId};
+use openheim_core::{creatures::{Arrow, Creature, Ring}, inventory::Stack, sim::{Drop, Event, Falling, Input, Player, Request}, terrain::{PropId, Spot}, wilds::Log};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 
 /// Raise this whenever a message changes shape. `tests/protocol.rs` notices when it was forgotten.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 pub const PORT: u16 = 27700;
 const MAGIC: [u8; 4] = *b"OPNH";
 /// Seconds between two frames from the host.
@@ -81,14 +81,16 @@ pub enum ToClient {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Built { pub id: u32, pub kind: String, pub pos: Vec3, pub yaw: f32, pub hp: f32, pub support: f32, pub open: bool, /// Number of the builder, 0 when it is everyone's.
-    pub owner: u32 }
+    pub owner: u32, /// When its crop was planted.
+    pub born: f32 }
 /// Everything that differs from what the seed gives.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct World { pub you: u32, /// The receiver's name, which differs from the one they asked for when somebody here already has it.
-    pub name: String, pub seed: i32, pub pieces: Vec<Built>, pub gone: Vec<PropId> }
+    pub name: String, pub seed: i32, pub pieces: Vec<Built>, pub gone: Vec<PropId>, pub stumps: Vec<PropId>, /// Raised and lowered ground in centimetres.
+    pub ground: Vec<(Spot, i16)> }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Change { Piece(Built), Lost(u32), Gone(PropId), Regrown(PropId) }
+pub enum Change { Piece(Built), Lost(u32), Gone(PropId), Regrown(PropId), Stump(PropId), Cleared(PropId), Ground(Vec<(Spot, i16)>) }
 pub type Slots = Vec<Option<Stack>>;
 /// The receiver's own state after their step `ack`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,7 +100,7 @@ pub struct Own {
     pub bag: Option<Slots>,
     /// Numbers of the builders whose pieces the receiver may change. Only when it changed.
     pub rights: Option<Vec<u32>>,
-    pub events: Vec<Event>,
+    pub events: Vec<Event>, pub talk: Option<u32>, pub mark: Option<Vec3>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Other { pub id: u32, pub name: String, pub player: Player, pub held: Option<String>, pub shield: Option<String> }
@@ -106,7 +108,7 @@ pub struct Other { pub id: u32, pub name: String, pub player: Player, pub held: 
 pub struct Frame {
     pub tick: u32, pub time: f32, pub own: Own, pub others: Vec<Other>, pub changes: Vec<Change>,
     /// Only when they changed.
-    pub drops: Option<Vec<Drop>>,
+    pub drops: Option<Vec<Drop>>, pub logs: Option<Vec<Log>>,
     pub creatures: Vec<Creature>, pub rings: Vec<Ring>, pub arrows: Vec<Arrow>, pub falling: Vec<Falling>, pub events: Vec<Event>,
 }
 
