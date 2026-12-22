@@ -26,7 +26,16 @@ rm "$new/build.tar.gz"
 [[ $commit =~ ^[0-9a-f]{40}$ && -x $new/openheim-server && -f $new/content/items.json ]] || { echo "this is not a server build"; exit 1; }
 
 point() { ln -sfn "$2" "$1.new"; mv -T "$1.new" "$1"; }
-answers() { for _ in $(seq 40); do current/openheim-server --ask "127.0.0.1:$port" 2>/dev/null && return 0; sleep 0.5; done; return 1; }
+# Greets the server the way a game does. The new program itself is never run outside its cage.
+greets() { [ "$(timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port && printf 'OPNH\\0\\0\\0\\0' >&3 && head -c 4 <&3" 2>/dev/null)" = OPNH ]; }
+# Up, and still up a few seconds later.
+answers() {
+  for _ in $(seq 40); do
+    if greets; then pid=$(systemctl --user show -P MainPID openheim); sleep 5; greets && [ "$pid" = "$(systemctl --user show -P MainPID openheim)" ] && return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
 
 old=$(readlink current || true)
 running=$(sed -n 2p current/build.txt 2>/dev/null || true)

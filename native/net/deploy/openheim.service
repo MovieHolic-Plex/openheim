@@ -3,24 +3,17 @@ Description=Openheim game server
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=%h/openheim/current/openheim-server --port 27700 --world %h/openheim/world/world.json --content %h/openheim/content --name Openheim --players 10
+# It runs code that strangers proposed: confine.py leaves it its port, its world and its own files.
+ExecStart=%h/openheim/confine.py 27700 %h/openheim/world %h/openheim/versions %h/openheim/current/openheim-server --port 27700 --world %h/openheim/world/world.json --content %h/openheim/content --name Openheim --players 10
 Restart=always
 RestartSec=2
 TimeoutStopSec=20
-# It runs code that strangers proposed: it may write its world and see nothing else of the home directory.
 NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=tmpfs
-BindReadOnlyPaths=%h/openheim
-BindPaths=%h/openheim/world
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectControlGroups=yes
+# No sockets to system services, no signals to other programs.
 RestrictAddressFamilies=AF_INET AF_INET6
-RestrictNamespaces=yes
-LockPersonality=yes
 SystemCallFilter=@system-service
+SystemCallFilter=~kill tkill pidfd_send_signal
+SystemCallErrorNumber=EPERM
 # Other things live on this machine.
 MemoryMax=1G
 CPUQuota=150%

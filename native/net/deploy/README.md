@@ -16,11 +16,12 @@ openheim-server --ask example.com        # 몇 명이 있는지 묻기
 
 - 콘텐츠만 바뀐 머지: 실행 중인 서버가 바로 반영합니다. 끊기지 않습니다.
 - 코드가 바뀐 머지: 저장, 백업, 재시작. 플레이어는 몇 초 뒤 자동으로 다시 이어집니다.
+- 서버는 `confine.py`(Landlock, 리눅스 6.7 이상) 안에서 돕니다. 자기 포트, 세계 폴더, 자기 파일 말고는 건드리지 못합니다.
 - 새 빌드가 응답하지 않으면 이전 버전과 백업으로 되돌립니다.
 
 ```sh
 mkdir -p ~/openheim ~/.config/systemd/user
-cp update.sh ~/openheim/ && chmod +x ~/openheim/update.sh
+cp update.sh confine.py ~/openheim/ && chmod +x ~/openheim/*.sh ~/openheim/*.py
 cp openheim.service openheim-update.service openheim-update.timer ~/.config/systemd/user/
 loginctl enable-linger                              # 로그아웃해도 계속 실행
 systemctl --user daemon-reload

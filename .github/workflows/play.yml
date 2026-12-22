@@ -40,7 +40,7 @@ jobs:
             mkdir openheim-server
             cp -r native/target/release/openheim-server native/content LICENSE openheim-server/
             # The commit, and a fingerprint of everything that makes up the server besides content.
-            { git rev-parse HEAD; git rev-parse HEAD:native/core HEAD:native/net HEAD:native/Cargo.lock HEAD:native/Cargo.toml | sha256sum | cut -d' ' -f1; } > openheim-server/build.txt
+            { git rev-parse HEAD; git rev-parse HEAD:native/core HEAD:native/net/src HEAD:native/net/Cargo.toml HEAD:native/Cargo.lock HEAD:native/Cargo.toml | sha256sum | cut -d' ' -f1; } > openheim-server/build.txt
             tar -czf openheim-server-linux.tar.gz openheim-server
           fi
           if [ "$RUNNER_OS" = Windows ]; then 7z a openheim-windows.zip openheim; else tar -czf openheim-${{ matrix.name }}.tar.gz openheim; fi
