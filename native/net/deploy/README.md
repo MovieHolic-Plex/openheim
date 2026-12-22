@@ -10,6 +10,22 @@ openheim-server --ask example.com        # 몇 명이 있는지 묻기
 
 세계는 `world.json`에 저장됩니다(`--world`로 변경). 콘텐츠를 고친 서버에 들어오는 사람은 아무것도 설치할 필요가 없습니다. 서버가 콘텐츠를 보내 줍니다.
 
+## 질서 지키기 / Keeping order
+
+게임에서 Enter를 누르고 명령을 칩니다. 이름 대신 `/list`에 나온 `#번호`도 됩니다.
+
+| 명령 | 누가 | |
+| --- | --- | --- |
+| `/list`, `/id`, `/mute 이름` | 모두 | 함께 있는 사람, 내 표식, 이 사람 말 안 듣기 |
+| `/kick 이름` | 관리자 | 내보내기. 5분 동안 못 들어옵니다 |
+| `/ban 이름`, `/unban 이름`, `/bans` | 관리자 | 차단. 방금 나간 사람도 됩니다. 접속 주소는 7일 동안 함께 막힙니다 |
+
+관리자를 정하려면 게임에서 `/id`로 나온 표식을 세계 파일 옆의 `admins.txt`에 한 줄로 적습니다. 바로 적용됩니다. 차단 목록은 같은 폴더의 `bans.json`입니다.
+To make someone an admin, put the mark they see with `/id` on a line of `admins.txt`, next to the world file. It counts at once.
+
+관리자인지는 `player.json`에 든 비밀 키로 알아봅니다. 이 파일을 남에게 주지 마세요.
+Admins are recognised by the secret key in their `player.json`. Never share that file.
+
 ## main을 따라가는 리눅스 서버 / A Linux server that follows main
 
 `main`에 머지되면 CI가 서버를 빌드하고, 서버가 1분마다 새 빌드를 확인해 스스로 바꿉니다. GitHub에는 서버 접속 권한을 주지 않습니다.

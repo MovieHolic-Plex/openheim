@@ -1,5 +1,6 @@
 //! Playing together over TCP. `host` runs a world for others, `link` joins one.
 //! The host decides everything; a player's own movement is also predicted on their computer so that it feels immediate.
+pub mod desk;
 pub mod files;
 pub mod host;
 pub mod link;
@@ -10,12 +11,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 
 /// Raise this whenever a message changes shape. `tests/protocol.rs` notices when it was forgotten.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 pub const PORT: u16 = 27700;
 const MAGIC: [u8; 4] = *b"OPNH";
 /// Seconds between two frames from the host.
 pub const TICK: f32 = 1.0 / 30.0;
 pub const NAME_LENGTH: usize = 16;
+pub const TEXT_LENGTH: usize = 200;
 /// Largest message each side accepts.
 pub(crate) const FROM_CLIENT: usize = 64 << 10;
 pub(crate) const FROM_SERVER: usize = 32 << 20;
@@ -33,12 +35,26 @@ pub enum ToServer {
     Do(Request),
     /// The piece in hand and its turn.
     Build { kind: String, yaw: f32 },
+    /// Something for everyone, or a command when it begins with a slash.
+    Say(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info { pub name: String, pub players: u32, pub most: u32, pub locked: bool }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum No { Full, WrongPassword }
+pub enum No { Full, WrongPassword, Kicked, Banned }
+
+/// A line in the chat. Only the first is a player's; the rest comes from the server and is put into words by the game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Word {
+    Said { id: u32, name: String, text: String },
+    /// Who is here, with their numbers.
+    Here(Vec<(u32, String)>),
+    /// What to write into `admins.txt` to make this player an admin.
+    Mark(String),
+    Kicked(String), Banned(String), Unbanned(String), Bans(Vec<String>),
+    Nobody(String), NotAdmin, Unknown, TooFast,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ToClient {
@@ -50,13 +66,15 @@ pub enum ToClient {
     Frame(Box<Frame>),
     /// The server stops for a moment, usually for an update.
     Restarting,
+    Word(Word),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Built { pub id: u32, pub kind: String, pub pos: Vec3, pub yaw: f32, pub hp: f32, pub support: f32, pub open: bool }
 /// Everything that differs from what the seed gives.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct World { pub you: u32, pub seed: i32, pub pieces: Vec<Built>, pub gone: Vec<PropId> }
+pub struct World { pub you: u32, /// The receiver's name, which differs from the one they asked for when somebody here already has it.
+    pub name: String, pub seed: i32, pub pieces: Vec<Built>, pub gone: Vec<PropId> }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change { Piece(Built), Lost(u32), Gone(PropId), Regrown(PropId) }
@@ -120,9 +138,16 @@ pub(crate) fn with_port(address: &str) -> String {
         _ => format!("{a}:{PORT}"),
     }
 }
+/// Letters that cannot be seen.
+const BLANK: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
+/// One line without anything that would upset the lines around it.
+pub fn clean_text(text: &str) -> String {
+    let odd = |c: char| c.is_control() || BLANK.contains(&c) || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    text.chars().filter(|c| !odd(*c)).take(TEXT_LENGTH).collect::<String>().trim().to_owned()
+}
 /// A name fit to be shown to others.
 pub fn clean_name(name: &str) -> String {
-    let n: String = name.chars().filter(|c| c.is_alphanumeric() || " _-.".contains(*c)).take(NAME_LENGTH).collect();
+    let n: String = name.chars().filter(|c| (c.is_alphanumeric() && !BLANK.contains(c)) || " _-.".contains(*c)).take(NAME_LENGTH).collect();
     let n = n.trim();
     if n.is_empty() { "Keeper".into() } else { n.to_owned() }
 }

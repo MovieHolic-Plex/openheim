@@ -10,7 +10,7 @@ const AUTOSAVE: u64 = 60;
 
 fn main() -> Result<(), String> {
     let (mut port, mut world, mut seed) = (PORT, PathBuf::from("world.json"), 20261);
-    let mut config = Config { name: "Openheim".into(), password: String::new(), most: 10, content_dir: PathBuf::new() };
+    let mut config = Config { name: "Openheim".into(), password: String::new(), most: 10, content_dir: PathBuf::new(), desk: None };
     let mut content = None;
     let mut args = std::env::args().skip(1);
     while let Some(option) = args.next() {
@@ -30,6 +30,8 @@ fn main() -> Result<(), String> {
         }
     }
     config.content_dir = content.map_or_else(find_content, Ok)?;
+    // `admins.txt` and `bans.json` live next to the world.
+    config.desk = Some(world.parent().unwrap_or(Path::new("")).to_owned());
     let rules = Arc::new(Content::load(&config.content_dir)?);
     let sim = save::load(&world, rules.clone())?.unwrap_or_else(|| Sim::new(seed, rules));
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?;

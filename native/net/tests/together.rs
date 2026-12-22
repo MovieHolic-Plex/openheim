@@ -1,7 +1,7 @@
 //! Real sockets, real time: a host and players with a slow connection between them.
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use openheim_core::{content::Content, inventory::{SLOTS, Stack}, sim::*};
-use openheim_net::{TICK, files, host::{Config, Host}, link::{Link, News, State, Why, ask, mirror}};
+use openheim_net::{TICK, files, host::{Config, Host}, Word, desk::mark, link::{Link, News, State, Why, ask, mirror}};
 use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant}};
 
 const IDLE: Input = Input { walk: Vec2::ZERO, cam_yaw: 0.0, sprint: false, jump: false, dodge: false, attack: false, block: false, interact: false, aim: None, place: false, dismantle: false, free: false };
@@ -13,8 +13,9 @@ fn scratch(name: &str) -> PathBuf { let d = Path::new(env!("CARGO_TARGET_TMPDIR"
 
 struct Server { host: Arc<Mutex<Host>>, stop: Arc<AtomicBool>, thread: Option<std::thread::JoinHandle<()>>, address: String }
 impl Server {
-    fn start(sim: Sim, port: u16, dir: PathBuf, password: &str, most: u32) -> Self {
-        let host = Host::open(sim, TcpListener::bind(("127.0.0.1", port)).unwrap(), Config { name: "Test".into(), password: password.into(), most, content_dir: dir }).unwrap();
+    fn start(sim: Sim, port: u16, dir: PathBuf, password: &str, most: u32) -> Self { Self::kept(sim, port, dir, password, most, None) }
+    fn kept(sim: Sim, port: u16, dir: PathBuf, password: &str, most: u32, desk: Option<PathBuf>) -> Self {
+        let host = Host::open(sim, TcpListener::bind(("127.0.0.1", port)).unwrap(), Config { name: "Test".into(), password: password.into(), most, content_dir: dir, desk }).unwrap();
         let address = host.address().to_string();
         let (host, stop) = (Arc::new(Mutex::new(host)), Arc::new(AtomicBool::new(false)));
         let (h, s) = (host.clone(), stop.clone());
@@ -244,10 +245,76 @@ fn the_door_is_guarded() {
     // The same player from a second window takes over instead of being locked out.
     assert_eq!(enter("sesame", "key-0123456789-a").state, State::Playing);
     // Noise, silence and absurd lengths do no harm.
-    for noise in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"OPNH\x01\0\0\0\xff\xff\xff\xff", b"OPNH\x01\0\0\0\x02\0\0\0\x09\x09", b"OPNH\x63\0\0\0"] { TcpStream::connect(&server.address).unwrap().write_all(noise).unwrap(); }
+    for noise in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"OPNH\x02\0\0\0\xff\xff\xff\xff", b"OPNH\x02\0\0\0\x02\0\0\0\x09\x09", b"OPNH\x63\0\0\0"] { TcpStream::connect(&server.address).unwrap().write_all(noise).unwrap(); }
     std::thread::sleep(Duration::from_millis(200));
     assert!(ask(&server.address).is_ok());
     assert!(matches!(ask("127.0.0.1:1"), Err(Why::Unreachable(_))));
+}
+
+#[test]
+fn people_talk_and_admins_keep_order() {
+    let desk = scratch("desk");
+    std::fs::write(desk.join("admins.txt"), format!("{} Ann\n", mark("Gus-key-0123456789"))).unwrap();
+    let mut sim = Sim::new(20261, content());
+    sim.spawning = false;
+    let server = Server::kept(sim, 0, content_dir(), "", 10, Some(desk));
+    let far = slow(&server.address, 40);
+    let (mut gus, mut hal, mut ivy) = (Player::join(&server.address, "Gus"), Player::join(&far, "Hal"), Player::join(&server.address, "Ivy"));
+    let said = |p: &Player, w: &Word| p.link.words.contains(w);
+    let wait = |a: &mut Player, b: &mut Player, c: &mut Player| together(&mut [(a, AHEAD), (b, AHEAD), (c, AHEAD)], 0.4);
+
+    hal.link.say("  안녕\u{202e}\n하세요 ");
+    wait(&mut gus, &mut hal, &mut ivy);
+    let id = hal.sim.id;
+    let hello = Word::Said { id, name: "Hal".into(), text: "안녕하세요".into() };
+    assert!(said(&gus, &hello) && said(&hal, &hello) && said(&ivy, &hello), "{:?}", gus.link.words);
+    // Only admins may, and nobody may do it to them.
+    ivy.link.say("/ban Hal");
+    ivy.link.say("/nonsense");
+    gus.link.say("/kick gus");
+    gus.link.say("/kick Zoe");
+    wait(&mut gus, &mut hal, &mut ivy);
+    assert_eq!(ivy.link.words[1..], [Word::NotAdmin, Word::Unknown]);
+    assert_eq!(gus.link.words[1..], [Word::NotAdmin, Word::Nobody("Zoe".into())]);
+    // Shouting is cut short, and said once.
+    for _ in 0..40 { ivy.link.say("a"); }
+    wait(&mut gus, &mut hal, &mut ivy);
+    assert!(gus.link.words.iter().filter(|w| matches!(w, Word::Said { text, .. } if text == "a")).count() <= 5);
+    assert_eq!(ivy.link.words.iter().filter(|w| **w == Word::TooFast).count(), 1);
+
+    // Thrown out while running, over a slow line: told why, and not let in again.
+    gus.link.say(&format!("/kick #{id}"));
+    wait(&mut gus, &mut hal, &mut ivy);
+    assert_eq!((&hal.link.state, server.host().players()), (&State::Refused(Why::Kicked), 2));
+    assert!(said(&ivy, &Word::Kicked("Hal".into())));
+    let enter = |name: &str| {
+        let (mut link, mut sim, start) = (Link::new(&server.address, &format!("{name}-key-0123456789"), name, "", files::fingerprint(&content_dir()).unwrap()), Sim::new(1, content()), Instant::now());
+        while link.state == State::Dialing && start.elapsed().as_secs() < 10 { let _ = link.next(&mut sim); std::thread::sleep(Duration::from_millis(5)); }
+        link.state
+    };
+    assert_eq!(enter("Hal"), State::Refused(Why::Kicked));
+    // Someone who already ran away can still be banned, and forgiven.
+    drop(ivy);
+    gus.run(IDLE, 0.3);
+    gus.link.say("/ban ivy");
+    gus.run(IDLE, 0.3);
+    assert!(said(&gus, &Word::Banned("Ivy".into())), "{:?}", gus.link.words);
+    assert_eq!(enter("Ivy"), State::Refused(Why::Banned));
+    gus.run(IDLE, 2.0); // catch a breath
+    gus.link.say("/unban Ivy");
+    gus.run(IDLE, 0.3);
+    assert_eq!(enter("Ivy"), State::Playing);
+}
+
+#[test]
+fn nobody_borrows_a_name() {
+    let server = Server::quiet();
+    let _ann = Player::join(&server.address, "Kim");
+    let link = Link::new(&server.address, "another-key-0123456789", "kim", "", files::fingerprint(&content_dir()).unwrap());
+    let mut other = Player { sim: Sim::new(1, content()), link, events: vec![], contents: 0, worlds: 0, new_content: None, jolt: 0.0, downloads: scratch("down-kim") };
+    other.until(|p| p.worlds > 0);
+    let names: Vec<String> = server.host().sim.others.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Kim", "kim 2"]);
 }
 
 #[test]

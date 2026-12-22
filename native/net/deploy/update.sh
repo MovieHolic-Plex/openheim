@@ -72,5 +72,5 @@ fi
 
 # Keep the last few versions and backups.
 keep=$(readlink current)
-ls -1dt versions/*/ | sed 's:/$::' | tail -n +6 | grep -vxF "$keep" | xargs -r rm -rf
-ls -1t backups/*.json 2>/dev/null | tail -n +41 | xargs -r rm -f
+ls -1dt versions/*/ | sed 's:/$::' | tail -n +6 | { grep -vxF "$keep" || true; } | xargs -r rm -rf
+{ ls -1t backups/*.json 2>/dev/null || true; } | tail -n +41 | xargs -r rm -f
