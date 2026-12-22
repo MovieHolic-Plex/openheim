@@ -1,0 +1,17 @@
+[
+{"op":"tube","path":[[-0.3,0.045,0.01],[0,0.05,0],[0.3,0.055,-0.01]],"r":[0.007,0.008,0.002],"seg":5,"color":6639930,"smooth":true,"surface":"wood","vary":0.08},
+{"op":"rock","r":0.046,"color":5057566,"at":[-0.13,0.05,0],"detail":6,"cuts":1,"rough":0.1,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,1.05,1],"seed":3,"rot":[-0.603,0.14,-0.072]},
+{"op":"rock","r":0.032,"color":2759187,"at":[-0.134,0.069,0.005],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.8,1],"seed":9},
+{"op":"rock","r":0.028,"color":2759187,"at":[-0.126,0.041,0.023],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.9,0.9],"seed":5},
+{"op":"rock","r":0.04,"color":6176804,"at":[-0.055,0.05,0],"detail":5,"cuts":0.5,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.45,1,1],"seed":1,"rot":[0,0.129,0]},
+{"op":"rock","r":0.048,"color":5714979,"at":[0.005,0.05,0],"detail":6,"cuts":1,"rough":0.1,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,1.05,1],"seed":5,"rot":[0.448,0.076,-0.047]},
+{"op":"rock","r":0.034,"color":2759187,"at":[0.001,0.07,0.005],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.8,1],"seed":11},
+{"op":"rock","r":0.029,"color":2759187,"at":[0.009,0.04,0.024],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.9,0.9],"seed":7},
+{"op":"rock","r":0.044,"color":5057566,"at":[0.075,0.05,0],"detail":6,"cuts":1,"rough":0.1,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,1.05,1],"seed":6,"rot":[0.839,-0.148,0.026]},
+{"op":"rock","r":0.031,"color":2759187,"at":[0.071,0.068,0.004],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.8,1],"seed":12},
+{"op":"rock","r":0.026,"color":2759187,"at":[0.079,0.041,0.022],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.9,0.9],"seed":8},
+{"op":"rock","r":0.036,"color":4870704,"at":[0.137,0.05,0],"detail":5,"cuts":0.5,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.45,1,1],"seed":4,"rot":[0,0.079,0]},
+{"op":"rock","r":0.038,"color":5714979,"at":[0.185,0.05,0],"detail":6,"cuts":1,"rough":0.1,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,1.05,1],"seed":8,"rot":[0.175,-0.087,0.088]},
+{"op":"rock","r":0.027,"color":2759187,"at":[0.181,0.066,0.004],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.8,1],"seed":14},
+{"op":"rock","r":0.023,"color":2759187,"at":[0.189,0.042,0.019],"detail":4,"cuts":0.8,"rough":0.03,"smooth":true,"vary":0.04,"surface":"plain","size":[0.8,0.9,0.9],"seed":10}
+]

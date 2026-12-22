@@ -25,16 +25,23 @@ pub struct PropDef {
     #[serde(default)]
     pub clump: bool,
     pub max_slope: Option<f64>,
+    /// Turned by no more than this many radians, for things the wind has bent.
+    pub turn: Option<f32>,
     #[serde(default)]
     pub drops: HashMap<String, [u32; 2]>,
     #[serde(default)]
     pub gather: HashMap<String, u32>,
     pub light: Option<Vec3>,
+    /// Goes off with this much damage when it breaks.
+    pub blast: Option<f32>,
+    /// Breathes fire now and then: damage to whoever stands beside it.
+    pub vent: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Food { pub hp: f32, pub stamina: f32, pub heal: f32, /// Seconds it lasts.
-    pub time: f32 }
+    pub time: f32, /// Keeps the cold out while it lasts.
+    #[serde(default)] pub warm: bool }
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Weapon {
     pub damage: f32, pub speed: f32, #[serde(default)] pub reach: f32, pub stamina: f32,
@@ -42,6 +49,8 @@ pub struct Weapon {
     #[serde(default = "shove")] pub knock: f32,
     /// Stabs: a narrow hit instead of a sweep.
     #[serde(default)] pub thrust: bool,
+    /// Sets what it hits on fire.
+    #[serde(default)] pub burns: bool,
 }
 fn shove() -> f32 { 1.0 }
 #[derive(Clone, Debug, Deserialize)]
@@ -71,6 +80,14 @@ pub struct ItemDef {
     pub builder: bool,
     /// Used at the Tolling Ring, it wakes this creature.
     pub summons: Option<String>,
+    /// Used beside this prop instead of at the ring.
+    #[serde(rename = "summonsAt")] pub summons_at: Option<String>,
+    /// Thrown with the attack button; bursts with this much damage.
+    pub throws: Option<f32>,
+    /// Carrying it keeps the cold out.
+    #[serde(default)] pub warm: bool,
+    /// Using it marks the nearest prop of this kind.
+    pub marks: Option<String>,
     /// Carrying it lets you glide.
     #[serde(default)]
     pub glide: bool,
@@ -92,7 +109,9 @@ pub struct PieceDef {
     /// Furniture: stands on something and carries nothing.
     #[serde(default)] pub grounded: bool,
     pub station: Option<String>, pub near: Option<String>,
-    /// "door", "bed" or "chest"
+    /// Grows this many of an item, and the seconds that takes.
+    pub crop: Option<(String, u32, f32)>,
+    /// "door", "bed", "chest" or "harvest"
     #[serde(rename = "use")] pub action: Option<String>,
     #[serde(rename = "doorBox")] pub door_box: Option<[f32; 6]>,
     /// Hinge of the door leaf (models/piece/<id>-leaf.json).
@@ -111,6 +130,8 @@ pub struct Content {
     pub creatures: IndexMap<String, crate::creatures::CreatureDef>,
     pub props: HashMap<String, PropDef>,
     pub spawns: HashMap<String, Vec<(String, f64)>>,
+    /// What a shovel turns up in each region, and how likely.
+    pub digs: HashMap<String, Vec<(String, f32)>>,
     pub models: HashMap<String, Vec<Prim>>,
 }
 
@@ -152,7 +173,8 @@ impl Content {
         }
         let mut models = HashMap::new();
         for kind in ["prop", "item", "piece"] { models.extend(folder::<Vec<Prim>>(files, &format!("models/{kind}"))?.into_iter().map(|(id, m)| (format!("{kind}/{id}"), m))); }
-        let c = Self { items: read(files, "items.json")?, stations: read(files, "stations.json")?, pieces: read(files, "pieces.json")?, bodies: folder(files, "bodies")?, creatures: read(files, "creatures.json")?, props: read(files, "props.json")?, spawns: read(files, "spawns.json")?, models };
+        let c = Self { items: read(files, "items.json")?, stations: read(files, "stations.json")?, pieces: read(files, "pieces.json")?, bodies: folder(files, "bodies")?, creatures: read(files, "creatures.json")?, props: read(files, "props.json")?, spawns: read(files, "spawns.json")?, digs: read(files, "digs.json")?, models };
+        for (biome, list) in &c.digs { for (id, _) in list { if !c.items.contains_key(id) { return Err(format!("digs.json: {biome} names unknown item \"{id}\"")); } } }
         for (biome, list) in &c.spawns { for (id, _) in list {
             if !c.props.contains_key(id) { return Err(format!("spawns.json: {biome} names unknown prop \"{id}\"")); }
         } }
@@ -161,17 +183,20 @@ impl Content {
         for (id, d) in &c.creatures {
             if !c.bodies.contains_key(id) { return Err(format!("bodies/{id}.json is missing")); }
             for i in d.drops.keys() { if !c.items.contains_key(i) { return Err(format!("creatures.json: {id} drops unknown item \"{i}\"")); } }
+            for i in d.trades.iter().flat_map(|t| t.give.keys().chain(std::iter::once(&t.get.0))) { if !c.items.contains_key(i) { return Err(format!("creatures.json: {id} trades unknown item \"{i}\"")); } }
             for w in d.attacks.iter().filter_map(|a| a.what.as_ref()) { if !c.creatures.contains_key(w) { return Err(format!("creatures.json: {id} summons unknown creature \"{w}\"")); } }
         }
         for (id, d) in &c.pieces {
             if !c.models.contains_key(&format!("piece/{id}")) || (d.leaf.is_some() && !c.models.contains_key(&format!("piece/{id}-leaf"))) { return Err(format!("models/piece/{id}.json is missing")); }
-            for i in d.cost.keys() { if !c.items.contains_key(i) { return Err(format!("pieces.json: {id} needs unknown item \"{i}\"")); } }
+            for i in d.cost.keys().chain(d.crop.iter().map(|k| &k.0)) { if !c.items.contains_key(i) { return Err(format!("pieces.json: {id} needs unknown item \"{i}\"")); } }
         }
         for (id, d) in &c.items {
             if !c.models.contains_key(&format!("item/{id}")) { return Err(format!("models/item/{id}.json is missing")); }
             if let Some(w) = d.summons.as_ref().filter(|w| !c.creatures.contains_key(*w)) { return Err(format!("items.json: {id} summons unknown creature \"{w}\"")); }
+            for p in d.summons_at.iter().chain(&d.marks) { if !c.props.contains_key(p) { return Err(format!("items.json: {id} names unknown prop \"{p}\"")); } }
             for i in d.recipe.iter().flat_map(|r| r.keys()).chain(&d.ammo) { if !c.items.contains_key(i) { return Err(format!("items.json: {id} needs unknown item \"{i}\"")); } }
         }
+        for (id, d) in &c.props { for i in d.drops.keys().chain(d.gather.keys()) { if !c.items.contains_key(i) { return Err(format!("props.json: {id} gives unknown item \"{i}\"")); } } }
         for id in c.props.keys() { if !c.models.contains_key(&format!("prop/{id}")) { return Err(format!("models/prop/{id}.json is missing")); } }
         for d in c.pieces.values() { for s in d.station.iter().chain(&d.near) { if !c.stations.contains_key(s) { return Err(format!("pieces.json: unknown station \"{s}\"")); } } }
         for d in c.items.values() { if let Some(s) = &d.station && !c.stations.contains_key(s) { return Err(format!("items.json: unknown station \"{s}\"")); } }

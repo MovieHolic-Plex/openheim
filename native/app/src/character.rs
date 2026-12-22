@@ -76,6 +76,15 @@ const SWEEP: [Key; 6] = [
     key(0.66, [-0.32, 1.06, 0.26], [-0.85, 0.02, 0.45], [-0.5, 0.0, -0.9], -0.72, 0.16),
     key(1.0, [-0.2, 1.05, 0.26], [0.35, 0.75, 0.55], [0.0, -0.6, 0.8], -0.1, 0.05),
 ];
+/// The blade goes into the ground, a foot helps, and the load is thrown aside.
+const DIG_POSE: [Key; 6] = [
+    key(0.0, [-0.2, 1.05, 0.26], [0.3, -0.75, 0.55], [0.0, 0.6, 0.8], -0.1, 0.1),
+    key(0.26, [-0.14, 1.2, 0.26], [0.12, -0.95, 0.35], [0.0, 0.35, 0.9], -0.2, 0.05),
+    key(0.34, [-0.13, 1.22, 0.27], [0.12, -0.95, 0.35], [0.0, 0.35, 0.9], -0.2, 0.05),
+    key(0.46, [-0.05, 0.78, 0.46], [0.1, -0.85, 0.5], [0.0, 0.5, 0.85], 0.1, 0.62),
+    key(0.72, [0.12, 1.0, 0.42], [0.55, -0.2, 0.75], [0.0, 1.0, 0.2], 0.62, 0.26),
+    key(1.0, [-0.2, 1.05, 0.26], [0.3, -0.75, 0.55], [0.0, 0.6, 0.8], -0.1, 0.1),
+];
 fn sample(keys: &[Key], t: f32) -> Key {
     let i = keys.windows(2).position(|w| t < w[1].t).unwrap_or(keys.len() - 2);
     let (a, b) = (keys[i], keys[i + 1]);
@@ -83,6 +92,8 @@ fn sample(keys: &[Key], t: f32) -> Key {
     let k = if i == 2 { raw * raw } else { smooth(raw) }; // the strike accelerates all the way into the wood
     Key { t, hand: a.hand.lerp(b.hand, k), haft: a.haft.lerp(b.haft, k), blade: a.blade.lerp(b.blade, k), twist: mix(a.twist, b.twist, k), bend: mix(a.bend, b.bend, k) }
 }
+
+fn is_bow(sim: &Sim) -> bool { sim.held().is_some_and(|i| sim.content.items[i].ammo.is_some()) }
 
 impl Character {
     pub fn new(body: &Body) -> Result<Self, String> {
@@ -129,13 +140,13 @@ impl Character {
         let toward = |on: bool| f32::from(u8::from(on));
         self.guard += (toward(p.blocking) - self.guard) * ease(17.0, dt);
         self.glide += (toward(p.gliding) - self.glide) * ease(8.0, dt);
-        let bow = sim.held() == Some("bow");
+        let bow = is_bow(sim);
         self.aiming += (toward(p.draw > 0.0 && bow) - self.aiming) * ease(if p.draw > 0.0 { 15.0 } else { 6.0 }, dt);
         if p.draw > 0.0 { self.pull = p.draw; } else { self.pull *= (-dt * 40.0).exp(); }
         self.flinch_vel += (-self.flinch * 170.0 - self.flinch_vel * 15.0) * dt; self.flinch += self.flinch_vel * dt;
         let (guard, aiming, flinch) = (smooth(self.guard), smooth(self.aiming), self.flinch);
 
-        let swing = p.swing.map(|s| sample(if s.combo == 1 { &SWEEP } else { &CHOP }, s.t / s.len));
+        let swing = p.swing.map(|s| sample(match s.combo { 1 => &SWEEP, 0 | 2 => &CHOP, _ => &DIG_POSE }, s.t / s.len));
         let act = self.action;
         let (twist, bend) = swing.map_or((0.0, 0.0), |k| (k.twist * act, k.bend * act));
         // Guarding: crouched, left shoulder first. Drawing a bow: side on to the target.
@@ -291,7 +302,7 @@ impl Character {
             if guard > 0.0 {
                 // A weapon is held across the body in both hands; bare arms cross in front of the face.
                 let (hand, haft) = (Vec3::new(-0.25, 1.13, 0.36), Vec3::new(0.86, 0.5, 0.08));
-                let two = armed && sim.held() != Some("bow");
+                let two = armed && !is_bow(sim);
                 let shielded = sim.bag.slots.iter().flatten().any(|s| sim.content.items.get(&s.item).is_some_and(|d| d.block.is_some()));
                 let pose = if shielded && side == LEFT { grab(Vec3::Y, Vec3::Z, Vec3::new(0.05, 1.27, 0.4)) } else if shielded && two { grab(Vec3::new(-0.1, 0.75, 0.65), Vec3::new(0.0, -0.6, 0.8), Vec3::new(-0.3, 1.02, 0.12)) }
                     else if two && side == RIGHT { grab(haft, Vec3::new(-0.2, 0.3, 1.0), hand) } else if two { grab(haft, Vec3::new(0.2, 0.2, 1.0), hand + haft * 0.46) }

@@ -166,9 +166,10 @@ fn dither(p: vec2f) -> f32 { return 0.02 + 0.96 * fract(52.9829189 * fract(dot(f
   let body = mix(vec3f(0.05, 0.34, 0.36), vec3f(0.012, 0.075, 0.14), 1.0 - exp(-d * 0.35)) * lit;
   var c = mix(body, sky_base(r), fresnel * 0.85) + g.sun_col.rgb * pow(max(dot(r, g.light.xyz), 0.0), 220.0) * 3.0 * sh;
   let wave = sin(d * 5.0 - g.eye.w * 1.6 + vnoise(p * 0.7) * 4.0) * 0.5 + 0.5;
-  let foam = (1.0 - smoothstep(0.0, 0.9, d)) * smoothstep(0.45, 0.75, wave * 0.6 + vnoise(p * 2.6 + t) * 0.5) + 1.0 - smoothstep(0.02, 0.16, d);
+  let foam = (1.0 - smoothstep(0.0, 0.9, d)) * smoothstep(0.45, 0.75, wave * 0.6 + vnoise(p * 2.6 + t) * 0.5) * (0.12 + 0.6 * (1.0 - smoothstep(0.0, 0.5, d))) + 0.55 * (1.0 - smoothstep(0.02, 0.1, d));
   c = mix(c, lit * 0.8, clamp(foam, 0.0, 1.0) * 0.75);
-  return vec4f(fog(c, i.world), mix(0.55, 0.97, 1.0 - exp(-d * 0.9)));
+  // Thin water fades out instead of ending in steps.
+  return vec4f(fog(c, i.world), mix(0.55, 0.97, 1.0 - exp(-d * 0.9)) * smoothstep(-0.05, 0.05, i.color.r));
 }
 
 // ---- Characters: skinned, with cloth, leather, brass and paper surfaces

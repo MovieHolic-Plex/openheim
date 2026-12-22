@@ -2,7 +2,7 @@
 //! The player's own steps are predicted at once and corrected when the host answers; everyone else is shown a moment late, between two known frames.
 use crate::{Built, Change, Frame, No, Other, Own, Slots, Step, TICK, ToClient, ToServer, Word, World, pack, wire::{Out, Post, dial}};
 use glam::Vec3;
-use openheim_core::{content::Content, creatures::{Creature, RING_SPEED}, inventory::{Inventory, SLOTS, Stack}, math::angle_diff, sim::{Drop, Event, Falling, Input, Player, Sim}};
+use openheim_core::{content::Content, creatures::{Creature, RING_SPEED}, inventory::{Inventory, SLOTS, Stack}, math::angle_diff, sim::{Drop, Event, Falling, Input, Player, Sim}, wilds::Log};
 use std::{collections::VecDeque, sync::{Arc, mpsc::Receiver}, time::Duration};
 use web_time::Instant;
 
@@ -37,15 +37,17 @@ pub struct Link {
     /// Distance between where the player is and where they are shown, shrinking to nothing; `shown` is the part now included in `sim.player.pos`.
     drift: Vec3, shown: Vec3, /// Has the host told us where we are since we joined?
     placed: bool,
-    frames: VecDeque<Frame>, clock: Option<f64>, falling: Vec<Falling>, falling_age: f32, drops: Vec<Drop>,
+    frames: VecDeque<Frame>, clock: Option<f64>, falling: Vec<Falling>, falling_age: f32, drops: Vec<Drop>, logs: Vec<Log>,
 }
 
 fn owner(number: u32) -> String { if number == 0 { String::new() } else { number.to_string() } }
-fn build(sim: &mut Sim, b: &Built) { let content = sim.content.clone(); if let Some(p) = sim.building.put(&content, b.id, &b.kind, b.pos, b.yaw) { (p.hp, p.support, p.open) = (b.hp, b.support, b.open); p.owner = owner(b.owner); } }
+fn build(sim: &mut Sim, b: &Built) { let content = sim.content.clone(); if let Some(p) = sim.building.put(&content, b.id, &b.kind, b.pos, b.yaw) { (p.hp, p.support, p.open) = (b.hp, b.support, b.open); p.owner = owner(b.owner); p.born = b.born; } }
 pub fn mirror(world: &World, content: Arc<Content>) -> Sim {
     let mut sim = Sim::mirror(world.seed, content, world.you);
     for p in &world.pieces { build(&mut sim, p); }
     sim.gone = world.gone.iter().copied().collect();
+    sim.stumps = world.stumps.iter().copied().collect();
+    sim.put_ground(&world.ground);
     sim
 }
 
@@ -56,13 +58,13 @@ fn slots(content: &Content, slots: &Slots, len: usize) -> Inventory {
     Inventory { slots: s }
 }
 /// Does this content know everything the event names?
-fn makes_sense(content: &Content, e: &Event) -> bool { match e { Event::Picked { item, .. } | Event::Crafted { item } => content.items.contains_key(item), _ => true } }
+fn makes_sense(content: &Content, e: &Event) -> bool { match e { Event::Picked { item, .. } | Event::Crafted { item } | Event::Traded { item } => content.items.contains_key(item), _ => true } }
 
 fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
 fn turn(a: f32, b: f32, k: f32) -> f32 { a + angle_diff(a, b) * k }
 fn place(a: Vec3, b: Vec3, k: f32) -> Vec3 { if a.distance(b) > 6.0 { b } else { a.lerp(b, k) } }
 fn between(a: &Creature, b: &Creature, k: f32) -> Creature {
-    Creature { pos: place(a.pos, b.pos, k), yaw: turn(a.yaw, b.yaw, k), pace: mix(a.pace, b.pace, k), gait: mix(a.gait, b.gait, k), wind: if b.wind < a.wind { a.wind } else { mix(a.wind, b.wind, k) }, strike: mix(a.strike, b.strike, k), flash: b.flash, stun: b.stun, dying: mix(a.dying, b.dying, k), hp: b.hp, ..a.clone() }
+    Creature { pos: place(a.pos, b.pos, k), yaw: turn(a.yaw, b.yaw, k), pace: mix(a.pace, b.pace, k), gait: mix(a.gait, b.gait, k), wind: if b.wind < a.wind { a.wind } else { mix(a.wind, b.wind, k) }, strike: mix(a.strike, b.strike, k), flash: b.flash, burn: b.burn, stun: b.stun, dying: mix(a.dying, b.dying, k), hp: b.hp, ..a.clone() }
 }
 fn walk(a: &Player, b: &Player, k: f32) -> Player {
     let mut p = a.clone();
@@ -80,7 +82,7 @@ impl Link {
             address: address.into(), state: State::Dialing, ping: 0.0, key: key.into(), name: name.into(), password: password.into(), content, words: vec![], called: name.into(),
             post: dial(address, hello), out: None, played: false, restarting: false, retry: Instant::now(), heard: Instant::now(),
             seq: 0, pending: VecDeque::new(), unsent: vec![], since: 0.0, sent: VecDeque::new(), own: None, bag: vec![], build: (String::new(), 0.0), drift: Vec3::ZERO, shown: Vec3::ZERO, placed: false,
-            frames: VecDeque::new(), clock: None, falling: vec![], falling_age: 0.0, drops: vec![],
+            frames: VecDeque::new(), clock: None, falling: vec![], falling_age: 0.0, drops: vec![], logs: vec![],
         }
     }
     fn redial(&mut self) {
@@ -102,7 +104,7 @@ impl Link {
                 Post::Got(ToClient::Content(packed)) => { self.frames.clear(); return Some(News::Content(packed)); }
                 Post::Got(ToClient::World(w)) => {
                     (self.state, self.played, self.restarting, self.placed) = (State::Playing, true, false, false);
-                    self.pending.clear(); self.unsent.clear(); self.sent.clear(); self.frames.clear(); self.falling.clear(); self.drops.clear();
+                    self.pending.clear(); self.unsent.clear(); self.sent.clear(); self.frames.clear(); self.falling.clear(); self.drops.clear(); self.logs.clear();
                     (self.own, self.clock, self.drift, self.shown, self.build) = (None, None, Vec3::ZERO, Vec3::ZERO, (String::new(), 0.0));
                     self.called.clone_from(&w.name);
                     return Some(News::World(w));
@@ -133,12 +135,16 @@ impl Link {
                 Change::Lost(id) => sim.building.list.retain(|p| p.id != id),
                 Change::Gone(id) => { sim.gone.insert(id); }
                 Change::Regrown(id) => { sim.gone.remove(&id); }
+                Change::Stump(id) => { sim.stumps.insert(id); }
+                Change::Cleared(id) => { sim.stumps.remove(&id); }
+                Change::Ground(spots) => sim.put_ground(&spots),
             }
         }
         if let Some(d) = f.drops.take() { self.drops = d; }
+        if let Some(l) = f.logs.take() { self.logs = l; }
         (self.falling, self.falling_age) = (std::mem::take(&mut f.falling), 0.0);
         while let Some((_, at)) = self.sent.pop_front_if(|s| s.0 <= f.own.ack) { self.ping += (at.elapsed().as_secs_f32() - self.ping) * 0.1; }
-        let mut own = std::mem::replace(&mut f.own, Own { ack: 0, player: sim.player.clone(), asleep: false, chest: None, bag: None, rights: None, events: vec![] });
+        let mut own = std::mem::replace(&mut f.own, Own { ack: 0, player: sim.player.clone(), asleep: false, chest: None, bag: None, rights: None, events: vec![], talk: None, mark: None });
         // The swing was heard when it was predicted.
         sim.events.extend(own.events.drain(..).filter(|e| *e != Event::Swung && makes_sense(&c, e)));
         if let Some(b) = own.bag.take() { sim.bag = slots(&c, &b, SLOTS); self.bag = b; }
@@ -161,7 +167,7 @@ impl Link {
         if (sim.build.kind.as_str(), sim.build.yaw) != (self.build.0.as_str(), self.build.1) { self.build = (sim.build.kind.clone(), sim.build.yaw); self.flush(); self.send(&ToServer::Build { kind: sim.build.kind.clone(), yaw: sim.build.yaw }); }
 
         self.seq += 1;
-        let aimed = input.place || input.dismantle || input.attack || sim.player.draw > 0.0;
+        let aimed = input.place || input.dismantle || input.attack || input.block || sim.player.draw > 0.0;
         let step = Step { seq: self.seq, dt, input: Input { aim: input.aim.filter(|_| aimed), ..input }, glide, selected: sim.selected as u8 };
         sim.glide_held = glide;
         sim.predict(step.input, dt);
@@ -197,6 +203,7 @@ impl Link {
         for s in &self.pending { sim.glide_held = s.glide; sim.predict(s.input, s.dt); }
         sim.events.truncate(mark);
         sim.asleep = own.asleep;
+        (sim.talk, sim.mark) = (own.talk, own.mark);
         sim.chest = own.chest.map(|(id, store)| { if let Some(p) = sim.building.get_mut(id) { p.store = Some(slots(&c, &store, openheim_core::building::CHEST_SLOTS)); } id });
         self.drift += before - sim.player.pos;
         if !std::mem::replace(&mut self.placed, true) || !self.drift.is_finite() || self.drift.length() > JUMP { self.drift = Vec3::ZERO; }
@@ -237,6 +244,9 @@ impl Link {
             if let Some(p) = from { d.pos = p.lerp(d.pos, ease); }
             d
         }).collect();
+
+        let old = std::mem::take(&mut sim.logs);
+        sim.logs = self.logs.iter().filter(|l| content.props.contains_key(&l.kind)).map(|l| old.iter().find(|o| o.id == l.id).map_or_else(|| l.clone(), |o| Log { pos: o.pos.lerp(l.pos, ease), tilt: mix(o.tilt, l.tilt, ease), roll: mix(o.roll, l.roll, ease), ..l.clone() })).collect();
 
         let mut seats = std::mem::take(&mut sim.others);
         for o in &a.others {

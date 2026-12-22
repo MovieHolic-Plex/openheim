@@ -1,0 +1,17 @@
+[
+{"op":"lathe","profile":[[0.5,0],[0.488,0.25],[0.475,0.5],[0.462,0.75],[0.45,1]],"seg":12,"color":6047285,"smooth":true,"vary":0.13,"surface":"bark"},
+{"op":"lathe","profile":[[0.45,1],[0.419,1]],"seg":12,"color":5060648,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.419,1],[0.333,1]],"seg":12,"color":8808778,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.333,1],[0.306,1]],"seg":12,"color":7230008,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.306,1],[0.207,1]],"seg":12,"color":9203278,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.207,1],[0.176,1]],"seg":12,"color":6967094,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.176,1],[0.063,1]],"seg":12,"color":8545866,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.063,1],[0,1]],"seg":12,"color":5717804,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.465,0],[0.5,0]],"seg":12,"color":5060648,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.37,0],[0.465,0]],"seg":12,"color":8808778,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.34,0],[0.37,0]],"seg":12,"color":7230008,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.23,0],[0.34,0]],"seg":12,"color":9203278,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.195,0],[0.23,0]],"seg":12,"color":6967094,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0.07,0],[0.195,0]],"seg":12,"color":8545866,"vary":0.07,"surface":"plain"},
+{"op":"lathe","profile":[[0,0],[0.07,0]],"seg":12,"color":5717804,"vary":0.07,"surface":"plain"}
+]

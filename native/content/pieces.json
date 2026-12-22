@@ -20,5 +20,10 @@
   "brace": {"name":["버팀목","Brace"],"cost":{"wood":1},"hp":110,"span":0.92,"snaps":[[-1,0,0],[1,2,0]],"boxes":[[-0.7,0.3,0,0.6,0.6,0.2],[0,1,0,0.8,0.8,0.2],[0.7,1.7,0,0.6,0.6,0.2]]},
   "ridge": {"name":["용마루","Roof ridge"],"cost":{"wood":2},"hp":90,"span":0.8,"cover":true,"snaps":[[-1,0,0],[1,0,0]],"boxes":[[0,0.1,0,2,0.3,0.7]]},
   "stonewall": {"name":["돌벽","Stone wall"],"cost":{"stone":5},"hp":420,"span":0.95,"snaps":[[-1,0,0],[1,0,0],[-1,2,0],[1,2,0]],"boxes":[[0,1,0,2,2,0.5]]},
-  "arch": {"name":["돌 아치","Stone arch"],"cost":{"stone":6},"hp":380,"span":0.93,"snaps":[[-1,0,0],[1,0,0],[-1,2,0],[1,2,0]],"boxes":[[-0.82,0.7,0,0.36,1.4,0.5],[0.82,0.7,0,0.36,1.4,0.5],[0,1.8,0,2,0.4,0.5]]}
+  "arch": {"name":["돌 아치","Stone arch"],"cost":{"stone":6},"hp":380,"span":0.93,"snaps":[[-1,0,0],[1,0,0],[-1,2,0],[1,2,0]],"boxes":[[-0.82,0.7,0,0.36,1.4,0.5],[0.82,0.7,0,0.36,1.4,0.5],[0,1.8,0,2,0.4,0.5]]},
+  "planter-berry": {"name":["열매 텃밭","Berry planter"],"cost":{"wood":4,"soil":8,"seedbag":1},"hp":60,"grounded":true,"use":"harvest","crop":["berry",6,900],"boxes":[[0,0.17,0,1.8,0.34,0.9]]},
+  "planter-cap": {"name":["버섯 텃밭","Mushroom planter"],"cost":{"wood":4,"peat":5,"seedbag":1},"hp":60,"grounded":true,"use":"harvest","crop":["mooncap",5,780],"boxes":[[0,0.17,0,1.8,0.34,0.9]]},
+  "cauldron": {"name":["가마솥","Cauldron"],"cost":{"stone":6,"clay":4,"froststeel":2},"hp":160,"grounded":true,"station":"cauldron","near":"hearth","boxes":[[0,0.45,0,0.95,0.9,0.95]]},
+  "brazier": {"name":["화톳불","Brazier"],"cost":{"stone":3,"ember":2},"hp":90,"grounded":true,"fire":true,"boxes":[[0,0.5,0,0.55,1,0.55]]},
+  "rug": {"name":["가죽 깔개","Hide rug"],"cost":{"hide":3,"tuft":4},"hp":40,"grounded":true,"boxes":[[0,0.01,0,1.8,0.02,1.2]]}
 }

@@ -1,0 +1,36 @@
+{
+ "shore": [
+  [ "clay", 0.22],
+  [ "oldcoin", 0.04]
+ ],
+ "meadow": [
+  [ "flint", 0.08],
+  [ "clay", 0.05],
+  [ "oldcoin", 0.02],
+  [ "relic", 0.006]
+ ],
+ "amberwood": [
+  [ "resin", 0.08],
+  [ "flint", 0.06],
+  [ "relic", 0.008]
+ ],
+ "highland": [
+  [ "flint", 0.14],
+  [ "skyglass", 0.04]
+ ],
+ "fen": [
+  [ "peat", 0.3],
+  [ "clay", 0.15],
+  [ "relic", 0.012]
+ ],
+ "rime": [
+  [ "frostore", 0.05],
+  [ "flint", 0.06],
+  [ "oldcoin", 0.03]
+ ],
+ "ash": [
+  [ "ember", 0.09],
+  [ "stone", 0.1],
+  [ "relic", 0.012]
+ ]
+}

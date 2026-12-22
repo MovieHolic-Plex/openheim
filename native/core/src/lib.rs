@@ -12,3 +12,4 @@ pub mod sim;
 /// The rounded 6.283 is deliberate: it keeps seeds identical to the JS prototype.
 #[allow(clippy::approx_constant)]
 pub mod terrain;
+pub mod wilds;

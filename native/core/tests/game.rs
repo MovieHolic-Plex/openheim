@@ -27,11 +27,18 @@ fn world_matches_the_js_prototype() {
         for i in 0..3 { assert!((t.ring[i] - g["ring"][i].as_f64().unwrap()).abs() < 1e-6); }
         for p in g["points"].as_array().unwrap() {
             let (x, z, h) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap());
+            // The regions beyond are newer than the prototype.
+            if (0..9).any(|k| t.regions(x + f64::from(k % 3 - 1) * 2.0, z + f64::from(k / 3 - 1) * 2.0).iter().any(|r| *r > 0.0)) { continue; }
             assert!((t.ground_at(x, z) - h).abs() < 1e-4, "height at {x},{z}");
             assert_eq!(t.biome(x, z, t.height(x, z)).key(), p[3].as_str().unwrap());
         }
         for chunk in g["props"].as_array().unwrap() {
+            let corner = |k: &str| chunk[k].as_i64().unwrap() as f64 * 64.0;
+            if [(0.0, 0.0), (64.0, 0.0), (0.0, 64.0), (64.0, 64.0), (32.0, 32.0)].iter().any(|(a, b)| t.regions(corner("cx") + a, corner("cz") + b).iter().any(|r| *r > 0.0)) { continue; }
             let (mine, theirs) = (t.props((chunk["cx"].as_i64().unwrap() as i32, chunk["cz"].as_i64().unwrap() as i32)), chunk["list"].as_array().unwrap());
+            if mine.iter().any(|p| p.id.2 >= 10_000) { continue; }
+            let known: Vec<&str> = theirs.iter().map(|b| b[0].as_str().unwrap()).collect();
+            let mine: Vec<_> = mine.iter().filter(|p| known.contains(&p.kind.as_str())).collect();
             assert_eq!(mine.len(), theirs.len());
             for (a, b) in mine.iter().zip(theirs) { assert_eq!(a.kind, b[0].as_str().unwrap()); assert!((f64::from(a.pos.x) - b[1].as_f64().unwrap()).abs() < 1e-3); }
         }
@@ -77,7 +84,17 @@ fn chopping_fells_the_tree_and_its_wood_can_be_collected() {
     assert!(s.gone.contains(&tree.id));
     run(&mut s, Input::default(), 5.0);
     assert!(s.events.iter().any(|e| matches!(e, Event::TreeLanded { .. })));
-    assert!(s.falling.is_empty() && !s.drops.is_empty());
+    assert!(s.falling.is_empty() && s.logs.len() == 1 && s.stumps.contains(&tree.id));
+    // The trunk is cut in two, and the halves into firewood.
+    for _ in 0..60 {
+        let Some(l) = s.logs.first() else { break };
+        s.player.pos = l.pos - Vec3::new(l.yaw.cos(), 0.0, -l.yaw.sin()) * 1.2;
+        let to = l.pos - s.player.pos;
+        s.player.stamina = 70.0;
+        s.player.yaw = to.x.atan2(to.z);
+        run(&mut s, Input { attack: true, cam_yaw: to.x.atan2(to.z), ..Input::default() }, 0.5);
+    }
+    assert!(s.logs.is_empty() && !s.drops.is_empty());
     for d in s.drops.iter().map(|d| d.pos).collect::<Vec<_>>() { s.player.pos = d; run(&mut s, Input::default(), 0.8); }
     assert!(s.bag.count("wood") >= 4, "{:?}", s.bag);
 }
