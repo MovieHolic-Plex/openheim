@@ -21,7 +21,7 @@ const PAUSE: f32 = 1.5;
 
 /// A player who passed the door.
 struct Guest { key: String, name: String, content: u64, inbox: Receiver<ToServer>, outbox: SyncSender<Arc<Vec<u8>>>, socket: TcpStream }
-struct Conn { id: u32, guest: Guest, who: Person, breath: f32, hushed: bool, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, drops: Vec<Drop>, gone: bool }
+struct Conn { id: u32, guest: Guest, who: Person, breath: f32, hushed: bool, todo: VecDeque<ToServer>, budget: f32, silent: f32, ack: u32, bag: Slots, rights: Option<Vec<u32>>, drops: Vec<Drop>, gone: bool }
 impl Conn {
     fn tell(&mut self, letter: &Arc<Vec<u8>>) { self.gone |= self.guest.outbox.try_send(letter.clone()).is_err(); }
 }
@@ -32,7 +32,7 @@ pub struct Host {
     conns: Vec<Conn>, door: Receiver<Guest>, info: Arc<Mutex<Info>>, address: SocketAddr,
     dir: PathBuf, stamp: Option<SystemTime>, looked: Instant, content: u64, packed: Arc<Vec<u8>>,
     /// What everyone was told about buildings and missing props.
-    pieces: HashMap<u32, Built>, gone: HashSet<PropId>, tick: u32, closed: Arc<AtomicBool>, desk: Desk,
+    pieces: HashMap<u32, Built>, builders: HashMap<String, u32>, gone: HashSet<PropId>, tick: u32, closed: Arc<AtomicBool>, desk: Desk,
 }
 
 /// Counts sockets, and forgets each one when it closes.
@@ -98,7 +98,12 @@ fn sane(step: Step, at: Vec3) -> Step {
     input.aim = input.aim.and_then(|(eye, dir)| Some((eye, dir.try_normalize()?))).filter(|(eye, _)| eye.is_finite() && eye.distance(at) < 16.0);
     Step { seq, dt: if dt.is_finite() { dt.clamp(1e-4, 0.05) } else { 1e-4 }, input, glide, selected: selected.min(HOTBAR as u8 - 1) }
 }
-fn told(p: &Piece) -> Built { Built { id: p.id, kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, support: p.support, open: p.open } }
+/// Builders are told apart by numbers; their keys are nobody's business.
+fn told(p: &Piece, builders: &mut HashMap<String, u32>, shared: bool) -> Built {
+    let next = builders.len() as u32 + 1;
+    let owner = if shared || p.owner.is_empty() { 0 } else if let Some(n) = builders.get(&p.owner) { *n } else { builders.insert(p.owner.clone(), next); next };
+    Built { owner, id: p.id, kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, support: p.support, open: p.open }
+}
 
 impl Host {
     pub fn open(mut sim: Sim, listener: TcpListener, config: Config) -> Result<Self, String> {
@@ -119,8 +124,9 @@ impl Host {
             // Out of threads: turn this one away and carry on.
             let _ = std::thread::Builder::new().spawn(move || { let _ticket = ticket; let _ = receive_guest(socket, &door, &info, &password); });
         });
-        let (pieces, gone) = (sim.building.list.iter().map(|p| (p.id, told(p))).collect(), sim.gone.clone());
-        Ok(Self { sim, conns: vec![], door, info, address, stamp: stamp(&config.content_dir), dir: config.content_dir, looked: Instant::now(), content, packed: Arc::new(pack(&ToClient::Content(packed))), pieces, gone, tick: 0, closed, desk })
+        let mut builders = HashMap::new();
+        let (pieces, gone) = (sim.building.list.iter().map(|p| (p.id, told(p, &mut builders, sim.shared))).collect(), sim.gone.clone());
+        Ok(Self { sim, conns: vec![], door, info, address, stamp: stamp(&config.content_dir), dir: config.content_dir, looked: Instant::now(), content, packed: Arc::new(pack(&ToClient::Content(packed))), pieces, builders, gone, tick: 0, closed, desk })
     }
     pub fn address(&self) -> SocketAddr { self.address }
     pub fn players(&self) -> usize { self.conns.len() }
@@ -137,12 +143,13 @@ impl Host {
         let taken = |name: &str| self.conns.iter().any(|c| c.who.name.to_lowercase() == name.to_lowercase());
         if taken(&who.name) { who.name = (2..).map(|n| format!("{} {n}", guest.name)).find(|n| !taken(n)).expect("there are enough numbers"); }
         if self.conns.len() as u32 >= self.info.lock().unwrap().most { let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::Refused(No::Full)))); return; }
+        if self.desk.is_admin(&who.mark) { self.sim.stewards.insert(guest.key.clone()); } else { self.sim.stewards.remove(&guest.key); }
         let id = self.sim.join(&guest.key, &who.name);
         let world = World { you: id, name: who.name.clone(), seed: self.sim.seed, pieces: self.pieces.values().cloned().collect(), gone: self.gone.iter().copied().collect() };
         if guest.content != self.content { let _ = guest.outbox.try_send(self.packed.clone()); }
         let _ = guest.outbox.try_send(Arc::new(pack(&ToClient::World(world))));
         println!("{} joined as {id}", who.name);
-        self.conns.push(Conn { id, guest, who, breath: BREATH, hushed: false, todo: VecDeque::new(), budget: CATCH_UP, silent: 0.0, ack: 0, bag: vec![], drops: vec![], gone: false });
+        self.conns.push(Conn { id, guest, who, breath: BREATH, hushed: false, todo: VecDeque::new(), budget: CATCH_UP, silent: 0.0, ack: 0, bag: vec![], rights: None, drops: vec![], gone: false });
     }
     /// Seats of closed connections are given up.
     fn dismiss(&mut self) {
@@ -176,6 +183,8 @@ impl Host {
         let answer = match verb {
             "list" => Some(Word::Here(self.conns.iter().map(|c| (c.id, c.who.name.clone())).collect())),
             "id" => Some(Word::Mark(who.mark)),
+            "who" => Some(Word::Builder(self.builder_near(id))),
+            "trust" | "untrust" => Some(self.trust(i, whom, verb == "trust")),
             "kick" | "ban" | "unban" | "bans" if !self.desk.is_admin(&who.mark) => Some(Word::NotAdmin),
             "bans" => Some(Word::Bans(self.desk.banned())),
             "unban" if self.desk.unban(whom) => { println!("{} let {whom} back in", who.name); Some(Word::Unbanned(whom.to_owned())) }
@@ -185,10 +194,39 @@ impl Host {
         };
         if let Some(a) = answer { self.conns[i].tell(&word(a)); }
     }
-    /// `whom` is a name, or # and a number. Returns what to tell the admin when nothing came of it.
-    fn throw_out(&mut self, by: &Person, whom: &str, ban: bool) -> Option<Word> {
+    /// `whom` is a name, or # and a number.
+    fn find(&self, whom: &str) -> Option<usize> {
         let number = whom.strip_prefix('#').and_then(|n| n.parse::<u32>().ok());
-        let here = self.conns.iter().position(|c| number.map_or_else(|| c.who.name.to_lowercase() == whom.to_lowercase(), |n| c.id == n));
+        self.conns.iter().position(|c| number.map_or_else(|| c.who.name.to_lowercase() == whom.to_lowercase(), |n| c.id == n))
+    }
+    fn builder_near(&self, id: u32) -> Option<String> {
+        let at = self.sim.player_at(self.sim.seat_of(id)?).pos;
+        let p = self.sim.building.near(at, 6.0).min_by(|a, b| a.pos.distance_squared(at).total_cmp(&b.pos.distance_squared(at)))?;
+        self.sim.name_of(&p.owner).map(str::to_owned)
+    }
+    /// Player `i` lets somebody change what they built, or no longer does. Without a name it only tells whom they trust.
+    fn trust(&mut self, i: usize, whom: &str, yes: bool) -> Word {
+        let (key, name) = (self.conns[i].guest.key.clone(), self.conns[i].who.name.clone());
+        if yes && !whom.is_empty() {
+            let Some(j) = self.find(whom).filter(|j| *j != i) else { return Word::Nobody(whom.to_owned()) };
+            let friend = (self.conns[j].guest.key.clone(), self.conns[j].who.name.clone());
+            let list = self.sim.trust.entry(key.clone()).or_default();
+            list.retain(|(k, _)| *k != friend.0);
+            list.push(friend);
+            self.conns[j].tell(&word(Word::TrustedBy(name)));
+        } else if !whom.is_empty() {
+            let now = self.find(whom).map(|j| self.conns[j].guest.key.clone());
+            let list = self.sim.trust.entry(key.clone()).or_default();
+            let n = list.len();
+            // By the name they had back then, or the one they have now.
+            list.retain(|(k, name)| name.to_lowercase() != whom.to_lowercase() && Some(k) != now.as_ref());
+            if list.len() == n { return Word::Nobody(whom.to_owned()); }
+        }
+        Word::Trusted(self.sim.trust.get(&key).into_iter().flatten().map(|(_, n)| n.clone()).collect())
+    }
+    /// `whom` as in `find`. Returns what to tell the admin when nothing came of it.
+    fn throw_out(&mut self, by: &Person, whom: &str, ban: bool) -> Option<Word> {
+        let here = self.find(whom);
         let Some(target) = here.map(|i| self.conns[i].who.clone()).or_else(|| self.desk.who_left(whom).filter(|_| ban)) else { return Some(Word::Nobody(whom.to_owned())) };
         if self.desk.is_admin(&target.mark) { return Some(Word::NotAdmin); }
         println!("{} {} {}", by.name, if ban { "banned" } else { "kicked" }, target.name);
@@ -276,7 +314,7 @@ impl Host {
     fn send(&mut self) {
         let mut changes = vec![];
         for p in &self.sim.building.list {
-            let t = told(p);
+            let t = told(p, &mut self.builders, self.sim.shared);
             if self.pieces.get(&p.id) != Some(&t) { changes.push(Change::Piece(t.clone())); self.pieces.insert(p.id, t); }
         }
         if self.pieces.len() > self.sim.building.list.len() {
@@ -297,6 +335,9 @@ impl Host {
             Other { id: s.id, name: s.name.clone(), player: s.player.clone(), held: held.cloned(), shield: shield.cloned() }
         }).collect();
         for c in &mut self.conns {
+            let mut rights: Vec<u32> = self.builders.iter().filter(|(key, _)| self.sim.may_change(key, &c.guest.key)).map(|(_, n)| *n).collect();
+            rights.sort_unstable();
+            let rights = (c.rights.as_ref() != Some(&rights)).then(|| { c.rights = Some(rights.clone()); rights });
             let Some(seat) = self.sim.others.iter_mut().find(|s| s.id == c.id) else { continue };
             let at = seat.player.pos;
             let near = |p: Vec3, r: f32| p.distance(at) < r;
@@ -307,7 +348,7 @@ impl Host {
             let chest = seat.chest.and_then(|id| Some((id, self.sim.building.get(id)?.store.as_ref()?.slots.clone())));
             let frame = Frame {
                 tick: self.tick, time: self.sim.time, changes: changes.clone(), drops: moved.then_some(drops),
-                own: Own { ack: c.ack, player: seat.player.clone(), asleep: seat.asleep, chest, bag, events: std::mem::take(&mut seat.events) },
+                own: Own { ack: c.ack, player: seat.player.clone(), asleep: seat.asleep, chest, bag, rights, events: std::mem::take(&mut seat.events) },
                 others: everyone.iter().filter(|o| o.id != c.id).cloned().collect(),
                 creatures: self.sim.creatures.iter().filter(|x| near(x.pos, SEEN)).cloned().collect(),
                 rings: self.sim.rings.clone(),

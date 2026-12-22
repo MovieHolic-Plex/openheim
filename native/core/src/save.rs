@@ -2,7 +2,7 @@
 use crate::{building::CHEST_SLOTS, content::Content, inventory::{HOTBAR, Inventory, SLOTS, Stack}, sim::{Drop, MEALS, Meal, Player, Sim}, terrain::PropId};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::HashMap, fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
 
 /// Raise when older games could no longer read the file correctly.
 const VERSION: u32 = 2;
@@ -22,6 +22,7 @@ struct Save {
     #[serde(default)] spawn: Option<Vec3>,
     /// Everyone who ever joined, whether playing right now or not. Since version 2.
     #[serde(default)] guests: Vec<SavedGuest>,
+    #[serde(default)] trust: HashMap<String, Vec<(String, String)>>,
 }
 #[derive(Serialize, Deserialize)]
 struct SavedGuest { key: String, name: String, player: SavedPlayer, #[serde(default)] bag: Slots, #[serde(default)] selected: usize, #[serde(default)] spawn: Option<Vec3> }
@@ -32,7 +33,7 @@ struct SavedMeal { item: String, left: f32 }
 #[derive(Serialize, Deserialize)]
 struct SavedDrop { item: String, n: u32, pos: Vec3 }
 #[derive(Serialize, Deserialize)]
-struct SavedPiece { kind: String, pos: Vec3, yaw: f32, hp: f32, #[serde(default)] open: bool, #[serde(default)] store: Option<Slots> }
+struct SavedPiece { kind: String, pos: Vec3, yaw: f32, hp: f32, #[serde(default)] open: bool, #[serde(default)] store: Option<Slots>, #[serde(default)] owner: String }
 /// The part every version shares.
 #[derive(Deserialize)]
 struct Header { version: u32 }
@@ -56,11 +57,11 @@ impl Save {
             player: SavedPlayer::of(&sim.player),
             guests: sim.others.iter().chain(&sim.absent).map(|s| SavedGuest { key: s.key.clone(), name: s.name.clone(), player: SavedPlayer::of(&s.player), bag: s.bag.slots.clone(), selected: s.selected, spawn: s.spawn }).collect(),
             bag: sim.bag.slots.clone(), selected: sim.selected,
-            pieces: sim.building.list.iter().map(|p| SavedPiece { kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, open: p.open, store: p.store.as_ref().map(|s| s.slots.clone()) }).collect(),
+            pieces: sim.building.list.iter().map(|p| SavedPiece { kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, open: p.open, store: p.store.as_ref().map(|s| s.slots.clone()), owner: p.owner.clone() }).collect(),
             gone: sim.gone.iter().filter(|id| !toppling.iter().any(|t| t.id == **id)).map(|id| (*id, sim.regrow.get(id).copied())).collect(),
             damage: sim.damage.iter().map(|(id, n)| (*id, *n)).chain(nearly).collect(),
             drops: sim.drops.iter().map(|d| SavedDrop { item: d.item.clone(), n: d.n, pos: d.pos }).collect(),
-            spawn: sim.spawn,
+            spawn: sim.spawn, trust: sim.trust.clone(),
         }
     }
 
@@ -83,7 +84,7 @@ impl Save {
             let mut store = s.store;
             if c.pieces.contains_key(&s.kind) {
                 let p = sim.building.restore(&c, &s.kind, s.pos, s.yaw);
-                (p.hp, p.open) = (s.hp, s.open);
+                (p.hp, p.open, p.owner) = (s.hp, s.open, s.owner);
                 if let Some(chest) = &mut p.store { *chest = slots(store.take().unwrap_or_default(), CHEST_SLOTS); }
             }
             // The chest is gone from the game; what was in it is not.
@@ -94,7 +95,7 @@ impl Save {
         for (id, back) in self.gone { sim.gone.insert(id); if let Some(t) = back { sim.regrow.insert(id, t); } }
         sim.damage = self.damage.into_iter().collect();
         sim.drops = drops.into_iter().filter(|d| d.n > 0 && c.items.contains_key(&d.item)).map(|d| Drop { item: d.item, n: d.n, pos: d.pos, vel: Vec3::ZERO, age: 0.0 }).collect();
-        sim.spawn = self.spawn;
+        (sim.spawn, sim.trust) = (self.spawn, self.trust);
         sim
     }
 }

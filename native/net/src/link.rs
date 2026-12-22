@@ -83,7 +83,8 @@ pub fn ask(address: &str) -> Result<Info, Why> {
     match receive(&mut s, 4096).map_err(lost)? { ToClient::Info(i) => Ok(i), _ => Err(Why::Unreachable("an odd answer".into())) }
 }
 
-fn build(sim: &mut Sim, b: &Built) { let content = sim.content.clone(); if let Some(p) = sim.building.put(&content, b.id, &b.kind, b.pos, b.yaw) { (p.hp, p.support, p.open) = (b.hp, b.support, b.open); } }
+fn owner(number: u32) -> String { if number == 0 { String::new() } else { number.to_string() } }
+fn build(sim: &mut Sim, b: &Built) { let content = sim.content.clone(); if let Some(p) = sim.building.put(&content, b.id, &b.kind, b.pos, b.yaw) { (p.hp, p.support, p.open) = (b.hp, b.support, b.open); p.owner = owner(b.owner); } }
 pub fn mirror(world: &World, content: Arc<Content>) -> Sim {
     let mut sim = Sim::mirror(world.seed, content, world.you);
     for p in &world.pieces { build(&mut sim, p); }
@@ -180,10 +181,11 @@ impl Link {
         if let Some(d) = f.drops.take() { self.drops = d; }
         (self.falling, self.falling_age) = (std::mem::take(&mut f.falling), 0.0);
         while let Some((_, at)) = self.sent.pop_front_if(|s| s.0 <= f.own.ack) { self.ping += (at.elapsed().as_secs_f32() - self.ping) * 0.1; }
-        let mut own = std::mem::replace(&mut f.own, Own { ack: 0, player: sim.player.clone(), asleep: false, chest: None, bag: None, events: vec![] });
+        let mut own = std::mem::replace(&mut f.own, Own { ack: 0, player: sim.player.clone(), asleep: false, chest: None, bag: None, rights: None, events: vec![] });
         // The swing was heard when it was predicted.
         sim.events.extend(own.events.drain(..).filter(|e| *e != Event::Swung && makes_sense(&c, e)));
         if let Some(b) = own.bag.take() { sim.bag = slots(&c, &b, SLOTS); self.bag = b; }
+        if let Some(r) = own.rights.take() { sim.rights = Some(r.into_iter().map(owner).collect()); }
         self.own = Some(own);
         self.frames.push_back(f);
         if self.frames.len() > 120 { self.frames.pop_front(); }

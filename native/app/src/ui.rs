@@ -75,6 +75,7 @@ impl Hud {
             Refusal::TooFar => self.say("너무 멀다", "Too far away"),
             Refusal::Unsupported => self.say("받쳐 줄 것이 없다", "Nothing holds it up"),
             Refusal::Occupied => self.say("이미 자리가 찼다", "Something is already there"),
+            Refusal::NotYours => self.say("다른 사람이 지은 곳이다. 지은 사람이 /trust로 허락할 수 있다", "Someone else built here. They can let you with /trust"),
         }
     }
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 
 /// Raise this whenever a message changes shape. `tests/protocol.rs` notices when it was forgotten.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 pub const PORT: u16 = 27700;
 const MAGIC: [u8; 4] = *b"OPNH";
 /// Seconds between two frames from the host.
@@ -53,6 +53,10 @@ pub enum Word {
     /// What to write into `admins.txt` to make this player an admin.
     Mark(String),
     Kicked(String), Banned(String), Unbanned(String), Bans(Vec<String>),
+    /// Whom the receiver lets change what they built; and somebody who now lets them.
+    Trusted(Vec<String>), TrustedBy(String),
+    /// Who built the nearest piece, if it is anybody's.
+    Builder(Option<String>),
     Nobody(String), NotAdmin, Unknown, TooFast,
 }
 
@@ -70,7 +74,8 @@ pub enum ToClient {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Built { pub id: u32, pub kind: String, pub pos: Vec3, pub yaw: f32, pub hp: f32, pub support: f32, pub open: bool }
+pub struct Built { pub id: u32, pub kind: String, pub pos: Vec3, pub yaw: f32, pub hp: f32, pub support: f32, pub open: bool, /// Number of the builder, 0 when it is everyone's.
+    pub owner: u32 }
 /// Everything that differs from what the seed gives.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct World { pub you: u32, /// The receiver's name, which differs from the one they asked for when somebody here already has it.
@@ -85,6 +90,8 @@ pub struct Own {
     pub ack: u32, pub player: Player, pub asleep: bool, pub chest: Option<(u32, Slots)>,
     /// Only when it changed.
     pub bag: Option<Slots>,
+    /// Numbers of the builders whose pieces the receiver may change. Only when it changed.
+    pub rights: Option<Vec<u32>>,
     pub events: Vec<Event>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -17,11 +17,15 @@ openheim-server --ask example.com        # 몇 명이 있는지 묻기
 | 명령 | 누가 | |
 | --- | --- | --- |
 | `/list`, `/id`, `/mute 이름` | 모두 | 함께 있는 사람, 내 표식, 이 사람 말 안 듣기 |
+| `/trust 이름`, `/untrust 이름`, `/who` | 모두 | 내가 지은 것을 고치게 허락, 취소, 가까운 것을 누가 지었는지 보기 |
 | `/kick 이름` | 관리자 | 내보내기. 5분 동안 못 들어옵니다 |
 | `/ban 이름`, `/unban 이름`, `/bans` | 관리자 | 차단. 방금 나간 사람도 됩니다. 접속 주소는 7일 동안 함께 막힙니다 |
 
-관리자를 정하려면 게임에서 `/id`로 나온 표식을 세계 파일 옆의 `admins.txt`에 한 줄로 적습니다. 바로 적용됩니다. 차단 목록은 같은 폴더의 `bans.json`입니다.
-To make someone an admin, put the mark they see with `/id` on a line of `admins.txt`, next to the world file. It counts at once.
+남이 지은 것은 허락 없이 해체하거나 궤짝을 열 수 없고, 6 m 안에는 짓지도 못합니다. 관리자는 무엇이든 고칠 수 있습니다. 친구끼리라 이 규칙이 필요 없으면 서버를 `--building everyone`으로 실행합니다.
+Only the builder, those they trust and admins can change a building. Start the server with `--building everyone` to turn that off.
+
+관리자를 정하려면 게임에서 `/id`로 나온 표식을 세계 파일 옆의 `admins.txt`에 한 줄로 적습니다. 명령은 바로, 집을 고칠 권한은 다시 들어오면 적용됩니다. 차단 목록은 같은 폴더의 `bans.json`입니다.
+To make someone an admin, put the mark they see with `/id` on a line of `admins.txt`, next to the world file. Commands work at once, building rights after they join again.
 
 관리자인지는 `player.json`에 든 비밀 키로 알아봅니다. 이 파일을 남에게 주지 마세요.
 Admins are recognised by the secret key in their `player.json`. Never share that file.

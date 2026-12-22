@@ -1,6 +1,6 @@
 //! Several players in one world. `Sim` keeps one player in its own fields; everybody else waits in `others`.
 //! Rules are written for "the" player, and `seated` lets any player take that place for the length of a call.
-use crate::{creatures::Temper, inventory::Inventory, sim::{BuildMode, Event, Input, Player, Sim}};
+use crate::{building::Piece, creatures::Temper, inventory::Inventory, sim::{BuildMode, Event, Input, Player, Sim}};
 use glam::{Vec2, Vec3};
 
 /// Everything that belongs to one player.
@@ -87,13 +87,22 @@ impl Sim {
         s.events.clear();
         self.events.push(Event::Left(s.name.clone()));
         // Whoever only looked in leaves nothing behind to remember.
-        if s.spawn.is_some() || s.bag.slots.iter().any(Option::is_some) { self.absent.push(s); }
+        if s.spawn.is_some() || self.building.list.iter().any(|p| p.owner == s.key) || s.bag.slots.iter().any(Option::is_some) { self.absent.push(s); }
         self.try_sleep();
     }
     pub fn fresh_seat(&self, key: &str) -> Seat {
         let pos = Vec3::new(0.0, self.ground(Vec3::ZERO), 0.0);
         Seat { id: 0, key: key.to_owned(), name: String::new(), player: Player::new(pos), bag: Inventory::default(), selected: 0, build: BuildMode::default(), chest: None, spawn: None, glide_held: false, vacant: false, asleep: false, events: vec![] }
     }
+
+    /// May the player with this key change what `owner` built? Everybody may change what is nobody's.
+    pub fn may_change(&self, owner: &str, key: &str) -> bool {
+        owner.is_empty() || self.shared || owner == key || self.stewards.contains(key) || self.trust.get(owner).is_some_and(|t| t.iter().any(|(k, _)| k == key))
+    }
+    /// May the player in the seat change this piece?
+    pub fn may_touch(&self, p: &Piece) -> bool { match &self.rights { Some(r) => p.owner.is_empty() || r.contains(&p.owner), None => self.may_change(&p.owner, &self.key) } }
+    /// The last known name of a player.
+    pub fn name_of(&self, key: &str) -> Option<&str> { self.others.iter().chain(&self.absent).find(|s| s.key == key).map(|s| s.name.as_str()) }
 
     /// Advance the world. Players without an entry in `inputs` stand still.
     pub fn step_all(&mut self, inputs: &[(u32, Input)], dt: f32) {

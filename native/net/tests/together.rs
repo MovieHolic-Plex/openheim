@@ -245,7 +245,7 @@ fn the_door_is_guarded() {
     // The same player from a second window takes over instead of being locked out.
     assert_eq!(enter("sesame", "key-0123456789-a").state, State::Playing);
     // Noise, silence and absurd lengths do no harm.
-    for noise in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"OPNH\x02\0\0\0\xff\xff\xff\xff", b"OPNH\x02\0\0\0\x02\0\0\0\x09\x09", b"OPNH\x63\0\0\0"] { TcpStream::connect(&server.address).unwrap().write_all(noise).unwrap(); }
+    for noise in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"OPNH\x03\0\0\0\xff\xff\xff\xff", b"OPNH\x03\0\0\0\x02\0\0\0\x09\x09", b"OPNH\x63\0\0\0"] { TcpStream::connect(&server.address).unwrap().write_all(noise).unwrap(); }
     std::thread::sleep(Duration::from_millis(200));
     assert!(ask(&server.address).is_ok());
     assert!(matches!(ask("127.0.0.1:1"), Err(Why::Unreachable(_))));
@@ -304,6 +304,40 @@ fn people_talk_and_admins_keep_order() {
     gus.link.say("/unban Ivy");
     gus.run(IDLE, 0.3);
     assert_eq!(enter("Ivy"), State::Playing);
+}
+
+#[test]
+fn builders_decide_who_helps() {
+    let server = Server::quiet();
+    let (mut lea, mut max) = (Player::join(&server.address, "Lea"), Player::join(&server.address, "Max"));
+    let c = content();
+    let ring = Vec3::from(lea.sim.terrain.ring.map(|v| v as f32));
+    {
+        let mut h = server.host();
+        let land = h.sim.terrain.clone();
+        let ground = move |p: Vec3| land.ground_at(f64::from(p.x), f64::from(p.z)) as f32;
+        let id = h.sim.building.place(&c, &ground, "bench", Vec3::new(ring.x + 2.0, ground(ring + Vec3::X * 2.0), ring.z), 0.0).unwrap();
+        h.sim.building.get_mut(id).unwrap().owner = "Lea-key-0123456789".into();
+        for s in &mut h.sim.others { s.player.pos = Vec3::new(ring.x, ground(ring), ring.z); for (item, n) in [("hammer", 1), ("wood", 50)] { s.bag.add(&c, item, n); } }
+    }
+    let refused = |p: &mut Player| {
+        p.sim.use_slot(0);
+        p.sim.build.kind = "floor".into();
+        let aim = Some((p.sim.player.pos + Vec3::Y * 1.8, Vec3::new(-3.0, -1.8, 0.0).normalize()));
+        p.run(Input { aim, ..IDLE }, 0.3);
+        p.sim.build.ghost.as_ref().expect("a ghost").refusal.clone()
+    };
+    together(&mut [(&mut lea, IDLE), (&mut max, IDLE)], 0.5);
+    assert_eq!((refused(&mut lea), refused(&mut max)), (None, Some(Refusal::NotYours)), "shown before trying");
+    max.link.say("/who");
+    lea.link.say("/trust max");
+    together(&mut [(&mut lea, IDLE), (&mut max, IDLE)], 0.5);
+    assert_eq!(lea.link.words, [Word::Trusted(vec!["Max".into()])]);
+    for w in [Word::Builder(Some("Lea".into())), Word::TrustedBy("Lea".into())] { assert!(max.link.words.contains(&w), "{:?}", max.link.words); }
+    assert_eq!(refused(&mut max), None);
+    lea.link.say("/untrust Max");
+    together(&mut [(&mut lea, IDLE), (&mut max, IDLE)], 0.5);
+    assert_eq!(refused(&mut max), Some(Refusal::NotYours));
 }
 
 #[test]

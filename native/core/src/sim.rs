@@ -18,6 +18,8 @@ const BASE_HP: f32 = 45.0;
 const BASE_STAMINA: f32 = 70.0;
 pub const MEALS: usize = 3;
 pub const DODGE: f32 = 0.5;
+/// Metres around someone's pieces where only they and those they trust can build.
+const YARD: f32 = 6.0;
 /// Seconds in a day.
 const DAY: f32 = 1080.0;
 
@@ -54,7 +56,8 @@ impl Player {
 pub struct Meal { pub item: String, pub left: f32 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Falling { pub prop: Prop, pub yaw: f32, pub angle: f32, pub speed: f32, pub(crate) rest: f32 }
+pub struct Falling { pub prop: Prop, pub yaw: f32, pub angle: f32, pub speed: f32, pub(crate) rest: f32, /// Key of whoever felled it.
+    #[serde(skip)] pub(crate) by: String }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Drop { pub item: String, pub n: u32, pub pos: Vec3, #[serde(skip)] pub(crate) vel: Vec3, #[serde(skip)] pub(crate) age: f32 }
 
@@ -68,7 +71,8 @@ pub enum Event { Chop { at: Vec3 }, WrongTool { tool: String }, TreeLanded { fro
 
 /// Why a piece cannot be placed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Refusal { NoStation(String), NoMaterials, TooFar, Unsupported, Occupied }
+pub enum Refusal { NoStation(String), NoMaterials, TooFar, Unsupported, Occupied, /// Someone else built this, or something right beside it.
+    NotYours }
 /// The piece in hand, before it is placed.
 #[derive(Clone, Debug)]
 pub struct Ghost { pub pos: Vec3, pub refusal: Option<Refusal>, pub support: f32 }
@@ -89,6 +93,11 @@ pub struct Sim {
     pub requests: Option<Vec<Request>>,
     /// Other people playing in this world, and guests who left; see `seats`.
     pub others: Vec<Seat>, pub absent: Vec<Seat>,
+    /// Whom each player lets change what they built: key to keys and names.
+    pub trust: HashMap<String, Vec<(String, String)>>, /// Keys of those who may change everything.
+    pub stewards: HashSet<String>, /// Everyone may change everything.
+    pub shared: bool, /// In a mirror: whose pieces this player may change.
+    pub rights: Option<HashSet<String>>,
     /// Nobody plays at this computer: a dedicated server.
     pub vacant: bool, pub id: u32, pub key: String, pub name: String, pub asleep: bool, pub(crate) next_seat: u32,
     pub terrain: Arc<Terrain>, pub content: Arc<Content>, pub player: Player, pub time: f32,
@@ -109,11 +118,11 @@ impl Sim {
         let terrain = Arc::new(Terrain::new(seed, content.clone()));
         let pos = Vec3::new(0.0, terrain.ground_at(0.0, 0.0) as f32, 0.0);
         let player = Player::new(pos);
-        Self { requests: None, others: vec![], absent: vec![], vacant: false, id: 0, key: String::new(), name: String::new(), asleep: false, next_seat: 0, terrain, content, player, time: 0.0, gone: HashSet::new(), regrow: HashMap::new(), selected: 0, damage: HashMap::new(), falling: vec![], drops: vec![], bag: Inventory::default(), building: Building::default(), build: BuildMode::default(), chest: None, creatures: vec![], rings: vec![], arrows: vec![], spawn: None, events: vec![], glide_held: false, spawning: true, spawn_wait: 0.0, next_creature: 0, rng: Rng::new(seed + 1), seed }
+        Self { requests: None, others: vec![], absent: vec![], trust: HashMap::new(), stewards: HashSet::new(), shared: false, rights: None, vacant: false, id: 0, key: String::new(), name: String::new(), asleep: false, next_seat: 0, terrain, content, player, time: 0.0, gone: HashSet::new(), regrow: HashMap::new(), selected: 0, damage: HashMap::new(), falling: vec![], drops: vec![], bag: Inventory::default(), building: Building::default(), build: BuildMode::default(), chest: None, creatures: vec![], rings: vec![], arrows: vec![], spawn: None, events: vec![], glide_held: false, spawning: true, spawn_wait: 0.0, next_creature: 0, rng: Rng::new(seed + 1), seed }
     }
 
     /// A picture of someone else's world, kept up to date by the network client.
-    pub fn mirror(seed: i32, content: Arc<Content>, id: u32) -> Self { Self { requests: Some(vec![]), id, spawning: false, ..Self::new(seed, content) } }
+    pub fn mirror(seed: i32, content: Arc<Content>, id: u32) -> Self { Self { requests: Some(vec![]), rights: Some(HashSet::new()), id, spawning: false, ..Self::new(seed, content) } }
     /// In a mirror, pass the request on and return true.
     fn ask(&mut self, r: Request) -> bool { self.requests.as_mut().map(|q| q.push(r)).is_some() }
     pub fn request(&mut self, r: &Request) {
@@ -235,6 +244,7 @@ impl Sim {
         match self.action() {
             Some(Action::Gather(p)) => self.gather(p),
             Some(Action::Door(id)) => if let Some(p) = self.building.get_mut(id) { p.open = !p.open; }
+            Some(Action::Chest(id)) if self.building.get(id).is_some_and(|p| !self.may_touch(p)) => self.events.push(Event::Refused(Refusal::NotYours)),
             Some(Action::Chest(id)) => { self.chest = Some(id); self.events.push(Event::OpenChest); }
             Some(Action::Bed(id)) => self.rest(id),
             Some(Action::Station(_)) => self.events.push(Event::OpenCraft),
@@ -307,12 +317,14 @@ impl Sim {
             else if let Some(s) = def.near.as_ref().filter(|s| !self.near_station(s)) { Some(Refusal::NoStation(s.clone())) }
             else if !self.bag.has(&def.cost) { Some(Refusal::NoMaterials) }
             else if pos.distance(self.player.pos) > BUILD_REACH { Some(Refusal::TooFar) }
+            else if self.building.near(pos, YARD).any(|p| !self.may_touch(p)) { Some(Refusal::NotYours) }
             else if crowded { Some(Refusal::Occupied) }
             else if support < COLLAPSE { Some(Refusal::Unsupported) } else { None };
         self.build.ghost = Some(Ghost { pos, refusal: refusal.clone(), support });
         if !input.place { return; }
         if let Some(r) = refusal { self.events.push(Event::Refused(r)); return; }
-        if self.with_ground(|b, c, g| b.place(c, g, &kind, pos, yaw)).is_none() { return; }
+        let Some(id) = self.with_ground(|b, c, g| b.place(c, g, &kind, pos, yaw)) else { return };
+        if let Some(p) = self.building.get_mut(id) { p.owner.clone_from(&self.key); }
         for (item, n) in &def.cost { self.bag.remove(item, *n); }
         // Plants make way for the house.
         for p in self.props_near(pos, 1.6) { let d = &content.props[&p.kind]; if d.tree.is_none() && d.hp == 0.0 { self.gone.insert(p.id); self.regrow.remove(&p.id); } }
@@ -320,6 +332,7 @@ impl Sim {
         self.events.push(Event::Built { at: pos });
     }
     fn dismantle(&mut self, id: u32) {
+        if self.building.get(id).is_some_and(|p| !self.may_touch(p)) { self.events.push(Event::Refused(Refusal::NotYours)); return; }
         let lost = self.with_ground(|b, c, g| b.remove(c, g, id));
         let Some(first) = lost.first() else { return };
         let at = first.pos;
@@ -555,7 +568,7 @@ impl Sim {
         if def.tree.is_none() { self.mine(q, weapon.damage); return; }
         self.events.push(Event::Chop { at: q.pos + (pos - q.pos) * 0.3 + Vec3::Y * 1.1 });
         let lean = self.rng.range(-0.15, 0.15);
-        self.hit_tree(q, weapon.damage * if combo == 2 { 1.6 } else { 1.0 }, yaw + lean);
+        self.hit_tree(q, weapon.damage * if combo == 2 { 1.6 } else { 1.0 }, yaw + lean, self.key.clone());
     }
 
     fn mine(&mut self, q: Prop, amount: f32) {
@@ -568,13 +581,18 @@ impl Sim {
         for (item, [lo, hi]) in def.drops { let n = lo + (self.rng.next() * f64::from(hi - lo + 1)) as u32; if n > 0 { self.drops.push(Drop { item, n, pos: q.pos + Vec3::Y, vel: Vec3::Y * 4.0, age: 0.0 }); } }
     }
 
-    fn hit_tree(&mut self, q: Prop, amount: f32, yaw: f32) {
+    fn hit_tree(&mut self, q: Prop, amount: f32, yaw: f32, by: String) {
         let hp = self.content.props[&q.kind].hp;
         let taken = self.damage.entry(q.id).or_default();
         *taken += amount;
-        if *taken >= hp { self.damage.remove(&q.id); self.gone.insert(q.id); self.falling.push(Falling { prop: q, yaw, angle: 0.02, speed: 0.15, rest: 0.0 }); }
+        if *taken >= hp { self.damage.remove(&q.id); self.gone.insert(q.id); self.falling.push(Falling { prop: q, yaw, angle: 0.02, speed: 0.15, rest: 0.0, by }); }
     }
 
+    /// A tree comes down here, felled by the player with key `by`. For trying things out.
+    pub fn fell(&mut self, at: Vec3, yaw: f32, by: &str) {
+        let Some(kind) = self.content.props.iter().find(|(_, d)| d.tree.is_some()).map(|(k, _)| k.clone()) else { return };
+        self.falling.push(Falling { prop: Prop { id: (0, 0, 0), kind, pos: at, yaw: 0.0, scale: 1.0 }, yaw, angle: 0.02, speed: 0.15, rest: 0.0, by: by.into() });
+    }
     pub(crate) fn fall_trees(&mut self, dt: f32) {
         let mut landed = Vec::new();
         for f in &mut self.falling {
@@ -584,14 +602,14 @@ impl Sim {
             let reach = self.content.props[&f.prop.kind].tree.unwrap_or(1.0) * f.prop.scale * 0.8;
             let tip = f.prop.pos + flat(forward(f.yaw)) * reach;
             let slope = (self.terrain.ground_at(f64::from(tip.x), f64::from(tip.z)) as f32 - f.prop.pos.y).atan2(reach);
-            if f.angle > FRAC_PI_2 - slope - 0.12 { f.rest = 0.5; landed.push((f.prop.clone(), f.yaw)); }
+            if f.angle > FRAC_PI_2 - slope - 0.12 { f.rest = 0.5; landed.push((f.prop.clone(), f.yaw, f.by.clone())); }
         }
         self.falling.retain(|f| f.rest == 0.0 || f.rest > 0.02);
-        for (tree, yaw) in landed { self.land(&tree, yaw); }
+        for (tree, yaw, by) in landed { self.land(&tree, yaw, &by); }
     }
 
-    /// A falling tree hurts whoever is under it and can knock over the next one.
-    fn land(&mut self, tree: &Prop, yaw: f32) {
+    /// A falling tree hurts whoever is under it and can knock over the next one. It is no way around the owner of a house.
+    fn land(&mut self, tree: &Prop, yaw: f32, by: &str) {
         let (def, dir) = (self.content.props[&tree.kind].clone(), forward(yaw));
         let len = def.tree.unwrap_or(1.0) * tree.scale;
         let under = |pos: Vec3, width: f32| { let d = pos.xz() - tree.pos.xz(); let along = d.dot(dir); along > 0.8 && along < len && d.perp_dot(dir).abs() < width };
@@ -599,9 +617,9 @@ impl Sim {
         for seat in self.present() { if under(self.player_at(seat).pos, 0.9) { self.seated(seat, |s| s.hurt(30.0, tree.pos, false)); } }
         let crushed: Vec<usize> = self.creatures.iter().enumerate().filter(|(_, c)| under(c.pos, 1.0 + self.content.creatures[&c.kind].radius)).map(|(i, _)| i).collect();
         for i in crushed { self.hit_creature(i, 70.0, tree.pos, 1.0); }
-        let crushed: Vec<u32> = self.building.near(tree.pos, len + 2.0).filter(|p| under(p.pos, 1.3)).map(|p| p.id).collect();
+        let crushed: Vec<u32> = self.building.near(tree.pos, len + 2.0).filter(|p| under(p.pos, 1.3) && self.may_change(&p.owner, by)).map(|p| p.id).collect();
         for id in crushed { self.batter(id, 70.0); }
-        for q in self.props_near(tree.pos, len) { if self.content.props[&q.kind].tree.is_some() && under(q.pos, 0.8) { self.hit_tree(q, 35.0, yaw); } }
+        for q in self.props_near(tree.pos, len) { if self.content.props[&q.kind].tree.is_some() && under(q.pos, 0.8) { self.hit_tree(q, 35.0, yaw, by.to_owned()); } }
         for (item, [lo, hi]) in &def.drops {
             let mut n = lo + (self.rng.next() * f64::from(hi - lo + 1)) as u32;
             while n > 0 {
