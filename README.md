@@ -33,8 +33,8 @@ Windows, Linux, macOS. 압축을 풀고 `openheim`을 실행하면 됩니다. ma
 
 ## 함께 하기 / Play together
 
-첫 화면에서 이름과 서버 주소를 넣고 들어갑니다. 받은 폴더의 `openheim-server`를 실행하면 누구나 서버를 열 수 있습니다: [서버 운영](native/net/deploy/README.md).
-Enter a name and a server address on the first screen. Anyone can host with the `openheim-server` that comes with the game.
+첫 화면에서 이름을 넣고 **공식 서버**(`play.openheim.online`)를 누르거나 다른 서버 주소를 넣습니다. 받은 폴더의 `openheim-server`를 실행하면 누구나 서버를 열 수 있습니다: [서버 운영](native/net/deploy/README.md).
+On the first screen, enter a name and pick the **official server**, or type another address. Anyone can host with the `openheim-server` that comes with the game.
 
 ## 조작 / Controls
 
