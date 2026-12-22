@@ -383,7 +383,7 @@ impl Headless {
         // The Old Toller
         for (name, attack, wind, strike, dying, day, ring) in [("62-boss", 0, 0.0, 0.0, 0.0, 0.4, 0.0), ("62-boss-stomp", 0, 0.92, 0.0, 0.0, 0.4, 0.0), ("62-boss-slam", 0, 0.0, 0.8, 0.0, 0.4, 0.0), ("62-boss-ring", 1, 0.0, 0.5, 0.0, 0.73, 6.5), ("62-boss-dying", 0, 0.0, 0.0, 0.45, 0.4, 0.0)] {
             cast(&mut self.game.sim, &[("toller", 0.0, 9.5, PI - 0.35)]);
-            if ring > 0.0 { self.game.sim.rings.push(openheim_core::creatures::Ring { pos: spot + Vec3::Z * 9.5, r: ring, damage: 26.0, done: false }); }
+            if ring > 0.0 { self.game.sim.rings.push(openheim_core::creatures::Ring { pos: spot + Vec3::Z * 9.5, r: ring, damage: 26.0, hit: vec![] }); }
             if name == "62-boss-slam" { let at = spot + Vec3::Z * 9.5; self.game.sim.events.push(Event::Stomp { at }); }
             self.hold(0.15, |s| { let c = &mut s.creatures[0]; c.attack = Some(attack); (c.wind, c.strike, c.dying, c.hp) = (wind, strike, dying, if attack == 0 && wind == 0.0 { 900.0 } else { 520.0 }); });
             self.pose(0.12, 0.02, 5.4); self.shot(dir, name, day, true)?;

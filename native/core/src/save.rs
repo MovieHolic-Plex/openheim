@@ -1,11 +1,11 @@
 //! Saving and loading a world as versioned JSON. Creatures are not saved.
-use crate::{building::CHEST_SLOTS, content::Content, inventory::{HOTBAR, Inventory, SLOTS, Stack}, sim::{Drop, MEALS, Meal, Sim}, terrain::PropId};
+use crate::{building::CHEST_SLOTS, content::Content, inventory::{HOTBAR, Inventory, SLOTS, Stack}, sim::{Drop, MEALS, Meal, Player, Sim}, terrain::PropId};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
 
 /// Raise when older games could no longer read the file correctly.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 type Slots = Vec<Option<Stack>>;
 
@@ -20,7 +20,11 @@ struct Save {
     #[serde(default)] damage: Vec<(PropId, f32)>,
     #[serde(default)] drops: Vec<SavedDrop>,
     #[serde(default)] spawn: Option<Vec3>,
+    /// Everyone who ever joined, whether playing right now or not. Since version 2.
+    #[serde(default)] guests: Vec<SavedGuest>,
 }
+#[derive(Serialize, Deserialize)]
+struct SavedGuest { key: String, name: String, player: SavedPlayer, #[serde(default)] bag: Slots, #[serde(default)] selected: usize, #[serde(default)] spawn: Option<Vec3> }
 #[derive(Serialize, Deserialize)]
 struct SavedPlayer { pos: Vec3, yaw: f32, hp: f32, stamina: f32, #[serde(default)] meals: Vec<SavedMeal> }
 #[derive(Serialize, Deserialize)]
@@ -33,15 +37,24 @@ struct SavedPiece { kind: String, pos: Vec3, yaw: f32, hp: f32, #[serde(default)
 #[derive(Deserialize)]
 struct Header { version: u32 }
 
+impl SavedPlayer {
+    fn of(p: &Player) -> Self { Self { pos: p.pos, yaw: p.yaw, hp: p.hp, stamina: p.stamina, meals: p.meals.iter().map(|m| SavedMeal { item: m.item.clone(), left: m.left }).collect() } }
+    fn put(self, p: &mut Player, c: &Content) {
+        (p.pos, p.yaw, p.hp, p.stamina) = (self.pos, self.yaw, self.hp, self.stamina);
+        p.meals = self.meals.into_iter().filter(|m| c.items.contains_key(&m.item)).take(MEALS).map(|m| Meal { item: m.item, left: m.left }).collect();
+    }
+}
+
 impl Save {
     fn of(sim: &Sim) -> Self {
-        let p = &sim.player;
         // A tree still on its way down has not dropped its wood: save it standing, one blow from falling.
         let toppling: Vec<_> = sim.falling.iter().filter(|f| f.rest == 0.0).map(|f| &f.prop).collect();
         let nearly = toppling.iter().map(|t| (t.id, sim.content.props.get(&t.kind).map_or(0.0, |d| d.hp - 1.0)));
         Self {
-            version: VERSION, seed: sim.seed, time: sim.time,
-            player: SavedPlayer { pos: p.pos, yaw: p.yaw, hp: p.hp, stamina: p.stamina, meals: p.meals.iter().map(|m| SavedMeal { item: m.item.clone(), left: m.left }).collect() },
+            // Worlds without guests still open in older games.
+            version: if sim.others.is_empty() && sim.absent.is_empty() { 1 } else { VERSION }, seed: sim.seed, time: sim.time,
+            player: SavedPlayer::of(&sim.player),
+            guests: sim.others.iter().chain(&sim.absent).map(|s| SavedGuest { key: s.key.clone(), name: s.name.clone(), player: SavedPlayer::of(&s.player), bag: s.bag.slots.clone(), selected: s.selected, spawn: s.spawn }).collect(),
             bag: sim.bag.slots.clone(), selected: sim.selected,
             pieces: sim.building.list.iter().map(|p| SavedPiece { kind: p.kind.clone(), pos: p.pos, yaw: p.yaw, hp: p.hp, open: p.open, store: p.store.as_ref().map(|s| s.slots.clone()) }).collect(),
             gone: sim.gone.iter().filter(|id| !toppling.iter().any(|t| t.id == **id)).map(|id| (*id, sim.regrow.get(id).copied())).collect(),
@@ -56,9 +69,13 @@ impl Save {
         let slots = |saved: Slots, len: usize| { let mut s: Slots = saved.into_iter().map(|s| s.filter(|s| s.n > 0 && c.items.contains_key(&s.item))).collect(); s.resize(len, None); Inventory { slots: s } };
         let mut sim = Sim::new(self.seed, content);
         sim.time = self.time;
-        let p = &mut sim.player;
-        (p.pos, p.yaw, p.hp, p.stamina) = (self.player.pos, self.player.yaw, self.player.hp, self.player.stamina);
-        p.meals = self.player.meals.into_iter().filter(|m| c.items.contains_key(&m.item)).take(MEALS).map(|m| Meal { item: m.item, left: m.left }).collect();
+        self.player.put(&mut sim.player, &c);
+        for g in self.guests {
+            let mut seat = sim.fresh_seat(&g.key);
+            g.player.put(&mut seat.player, &c);
+            (seat.name, seat.bag, seat.selected, seat.spawn) = (g.name, slots(g.bag, SLOTS), g.selected.min(HOTBAR - 1), g.spawn);
+            sim.absent.push(seat);
+        }
         sim.bag = slots(self.bag, SLOTS);
         sim.selected = self.selected.min(HOTBAR - 1);
         let mut drops = self.drops;

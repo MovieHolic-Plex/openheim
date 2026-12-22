@@ -6,6 +6,7 @@ pub mod creatures;
 pub mod inventory;
 pub mod math;
 pub mod save;
+pub mod seats;
 pub mod shape;
 pub mod sim;
 /// The rounded 6.283 is deliberate: it keeps seeds identical to the JS prototype.

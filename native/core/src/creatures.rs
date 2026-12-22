@@ -45,6 +45,8 @@ pub struct Creature {
     pub flash: f32, pub stun: f32, pub dying: f32,
     /// Random 0..10, to keep animations out of step.
     pub seed: f32,
+    /// Id of the player it is after.
+    pub target: u32,
     /// What the AI remembers: seconds left in this mood, seconds into the attack, rest before the next one.
     pub mood_left: f32, pub attack_t: f32, pub rest: f32,
     /// Where it wanders, and whether it walks or grazes.
@@ -62,7 +64,8 @@ impl Creature {
 }
 /// A shock wave rolling outward from the boss; jump over it.
 #[derive(Clone, Debug)]
-pub struct Ring { pub pos: Vec3, pub r: f32, pub damage: f32, pub done: bool }
+pub struct Ring { pub pos: Vec3, pub r: f32, pub damage: f32, /// Players it has already passed.
+    pub hit: Vec<u32> }
 #[derive(Clone, Debug)]
 pub struct Arrow { pub pos: Vec3, pub vel: Vec3, pub damage: f32, pub stuck: bool, pub life: f32 }
 
@@ -88,12 +91,15 @@ impl Sim {
     }
 
     fn try_spawn(&mut self) {
-        if self.creatures.len() >= MOST { return; }
+        let playing = self.present();
+        let crowd = playing.len();
+        if crowd == 0 || self.creatures.len() >= (MOST + 6 * (crowd - 1)).min(40) { return; }
+        let around = playing[(self.rng.next() * crowd as f64) as usize];
         let (a, r) = (self.rng.range(0.0, TAU), self.rng.range(38.0, 68.0));
-        let mut at = self.player.pos + Vec3::new(a.sin(), 0.0, a.cos()) * r;
+        let mut at = self.player_at(around).pos + Vec3::new(a.sin(), 0.0, a.cos()) * r;
         at.y = self.ground(at);
         let (x, z) = (f64::from(at.x), f64::from(at.z));
-        let home = self.spawn.is_some_and(|s| s.distance(at) < 30.0);
+        let home = self.spawn.iter().chain(self.others.iter().filter_map(|o| o.spawn.as_ref())).any(|s| s.distance(at) < 30.0) || self.nearest(at).is_some_and(|i| self.player_at(i).pos.distance(at) < 30.0);
         if at.y < 1.0 || at.xz().length() < 30.0 || home || self.terrain.ring_distance(x, z) < 30.0 || self.building.near(at, 18.0).next().is_some() { return; }
         let biome = self.terrain.biome(x, z, self.terrain.height(x, z)).key();
         let content = self.content.clone();
@@ -101,7 +107,7 @@ impl Sim {
         if options.is_empty() { return; }
         let (kind, s) = options[(self.rng.next() * options.len() as f64) as usize];
         let chance = if self.is_night() { s.night } else { s.highland_day.filter(|_| biome == "highland").unwrap_or(s.day) };
-        if self.rng.next() as f32 >= chance || self.creatures.iter().filter(|c| &c.kind == kind).count() >= MOST_OF_A_KIND { return; }
+        if self.rng.next() as f32 >= chance || self.creatures.iter().filter(|c| &c.kind == kind).count() >= MOST_OF_A_KIND + 2 * (crowd - 1) { return; }
         for i in 0..s.group { self.spawn_creature(kind, at + Vec3::new(i as f32 * 1.7, 0.0, i as f32)); }
     }
 
@@ -139,11 +145,15 @@ impl Sim {
         for i in 0..self.creatures.len() {
             let mut c = std::mem::take(&mut self.creatures[i]);
             let def = &content.creatures[&c.kind];
-            if c.alive() { self.live(&mut c, def, i, dt); } else { c.flash = (c.flash - dt * 6.0).max(0.0); c.dying += dt * if def.temper == Temper::Boss { 0.35 } else { 1.3 }; }
+            if c.alive() {
+                // It turns to whoever is closest, but finishes a blow it has begun.
+                let seat = self.seat_of(c.target).filter(|s| c.attack.is_some() && self.present().contains(s)).or_else(|| self.nearest(c.pos)).expect("someone is playing");
+                self.seated(seat, |s| { c.target = s.id; s.live(&mut c, def, i, dt); });
+            } else { c.flash = (c.flash - dt * 6.0).max(0.0); c.dying += dt * if def.temper == Temper::Boss { 0.35 } else { 1.3 }; }
             self.creatures[i] = c;
         }
-        let me = self.player.pos;
-        self.creatures.retain(|c| c.dying < 1.0 && (content.creatures[&c.kind].temper == Temper::Boss || c.pos.xz().distance(me.xz()) < FAR));
+        let players: Vec<Vec3> = self.present().into_iter().map(|i| self.player_at(i).pos).collect();
+        self.creatures.retain(|c| c.dying < 1.0 && (content.creatures[&c.kind].temper == Temper::Boss || players.iter().any(|p| c.pos.xz().distance(p.xz()) < FAR)));
         self.roll_rings(dt);
     }
 
@@ -241,7 +251,7 @@ impl Sim {
         if a.stomp && c.strike > 0.5 && !c.stomped { c.stomped = true; self.events.push(Event::Stomp { at: c.pos }); }
         if c.landed { return if a.kind == AttackKind::Lunge { a.speed } else { 0.0 }; }
         match a.kind {
-            AttackKind::Ring => { c.landed = true; self.rings.push(Ring { pos: c.pos, r: 2.0, damage: a.damage, done: false }); self.events.push(Event::Stomp { at: c.pos }); }
+            AttackKind::Ring => { c.landed = true; self.rings.push(Ring { pos: c.pos, r: 2.0, damage: a.damage, hit: vec![] }); self.events.push(Event::Stomp { at: c.pos }); }
             AttackKind::Summon => {
                 c.landed = true;
                 if let Some(what) = &a.what { for n in 0..a.count {
@@ -252,26 +262,32 @@ impl Sim {
             }
             AttackKind::Melee | AttackKind::Lunge => {
                 let reach = if a.kind == AttackKind::Lunge { def.radius + 0.8 } else { a.reach };
-                let ahead = angle_diff(c.yaw, bearing(c.pos, me)).abs() < 1.1;
-                if ahead && (!a.stomp || c.stomped) && c.pos.xz().distance(me.xz()) < reach + RADIUS && c.pos.distance(me) < reach + 2.0 {
-                    c.landed = true;
-                    if self.hurt(a.damage, c.pos, true) { c.stagger(if def.temper == Temper::Boss { 1.2 } else { 2.0 }); return 0.0; }
+                // Everyone in the way is struck; one perfect guard is enough to throw it off balance.
+                let mut turned = false;
+                for seat in self.present() {
+                    let p = self.player_at(seat).pos;
+                    let ahead = angle_diff(c.yaw, bearing(c.pos, p)).abs() < 1.1;
+                    if ahead && (!a.stomp || c.stomped) && c.pos.xz().distance(p.xz()) < reach + RADIUS && c.pos.distance(p) < reach + 2.0 {
+                        c.landed = true;
+                        turned |= self.seated(seat, |s| s.hurt(a.damage, c.pos, true));
+                    }
                 }
+                if turned { c.stagger(if def.temper == Temper::Boss { 1.2 } else { 2.0 }); return 0.0; }
             }
         }
         if a.kind == AttackKind::Lunge { a.speed } else { 0.0 }
     }
 
     fn roll_rings(&mut self, dt: f32) {
-        let me = self.player.pos;
-        let low = me.y - self.ground(me) < 0.55;
-        let mut hits = vec![];
-        for r in &mut self.rings {
-            r.r += dt * 11.0;
-            if !r.done && low && (r.pos.xz().distance(me.xz()) - r.r).abs() < 0.7 { r.done = true; hits.push((r.damage, r.pos)); }
-        }
+        for r in &mut self.rings { r.r += dt * 11.0; }
+        for seat in self.present() { self.seated(seat, |s| {
+            let me = s.player.pos;
+            if me.y - s.ground(me) >= 0.55 { return; }
+            let mut hits = vec![];
+            for r in &mut s.rings { if !r.hit.contains(&s.id) && (r.pos.xz().distance(me.xz()) - r.r).abs() < 0.7 { r.hit.push(s.id); hits.push((r.damage, r.pos)); } }
+            for (damage, from) in hits { s.hurt(damage, from, false); }
+        }); }
         self.rings.retain(|r| r.r < 26.0);
-        for (damage, from) in hits { self.hurt(damage, from, false); }
     }
 
     /// First thing under the crosshair, so arrows leaving the player meet it.

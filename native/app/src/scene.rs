@@ -256,7 +256,7 @@ impl Scene {
                 let n = (r.r * 5.0).clamp(18.0, 110.0) as usize;
                 let width = std::f32::consts::TAU * r.r / n as f32;
                 let fade = 1.0 / (1.0 + r.r * 0.03);
-                let hot = Vec3::new(3.4, 1.45, 0.42) * fade * if r.done { 0.45 } else { 1.0 };
+                let hot = Vec3::new(3.4, 1.45, 0.42) * fade * if r.hit.contains(&sim.id) { 0.45 } else { 1.0 };
                 for i in 0..n {
                     let a = i as f32 / n as f32 * std::f32::consts::TAU;
                     let mut at = r.pos + Vec3::new(a.sin(), 0.0, a.cos()) * r.r;

@@ -89,6 +89,7 @@ impl Hud {
                 Event::Collapsed { .. } => self.say("받침을 잃고 무너졌다", "It lost its support and fell"),
                 Event::SpawnSet => self.say("이제 이곳에서 깨어난다. 밤에는 잘 수 있다", "You will wake here. Come back at night to sleep"),
                 Event::NeedsRoof => self.say("지붕 아래에서만 잘 수 있다", "You can only sleep under a roof"),
+                Event::LieDown => self.say("모두 누우면 아침이 온다", "Morning comes once everyone is in bed"),
                 Event::Slept => self.say("푹 잤다. 새 아침이다", "You slept well. A new morning"),
                 Event::Died => { self.hurt = 1.0; self.say("쓰러졌다가 정신을 차렸다", "You collapsed, and came to") }
                 Event::OpenChest | Event::OpenCraft => { self.open = true; self.menu = false; continue; }
