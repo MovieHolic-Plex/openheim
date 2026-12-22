@@ -1,6 +1,7 @@
 //! Game rules with no rendering or window code, so tests and a future server can run them.
-use crate::{building::{Building, COLLAPSE, Piece}, content::{Content, Weapon}, creatures::{Mood, Temper}, inventory::{HOTBAR, Inventory, SLOTS}, math::{Rng, angle_diff}, terrain::{CHUNK, Prop, PropId, Terrain}};
+use crate::{building::{Building, COLLAPSE, Piece}, content::{Content, Weapon}, creatures::{Mood, Temper}, inventory::{HOTBAR, Inventory, SLOTS}, math::{Rng, angle_diff}, seats::Seat, terrain::{CHUNK, Prop, PropId, Terrain}};
 use glam::{Vec2, Vec3, Vec3Swizzles};
+use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, f32::consts::{FRAC_PI_2, PI, TAU}, sync::Arc};
 
 pub(crate) const RADIUS: f32 = 0.35;
@@ -21,17 +22,17 @@ pub const DODGE: f32 = 0.5;
 const DAY: f32 = 1080.0;
 
 /// One tick of player intent.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Input { pub walk: Vec2, pub cam_yaw: f32, pub sprint: bool, pub jump: bool, pub dodge: bool, pub attack: bool, /// Held: raise the guard.
     pub block: bool, pub interact: bool,
     /// Camera position and direction; where building pieces are aimed.
     pub aim: Option<(Vec3, Vec3)>, pub place: bool, pub dismantle: bool, /// Ignore snap points.
     pub free: bool }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Swing { pub t: f32, pub len: f32, pub combo: u8, done: bool }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Player {
     pub meals: Vec<Meal>,
     pub pos: Vec3, pub vel: Vec3, pub yaw: f32, pub hp: f32, pub stamina: f32, pub grounded: bool, pub swimming: bool,
@@ -41,23 +42,32 @@ pub struct Player {
     pub gliding: bool, /// Seconds the guard has been up, and seconds nothing can hurt you.
     pub guard: f32, pub invuln: f32,
     dodge_dir: Vec2, combo: u8, combo_wait: f32, stamina_wait: f32,
+    /// Standing on something that was built.
+    on_piece: bool,
 }
-#[derive(Clone, Debug)]
+impl Player {
+    pub(crate) fn new(pos: Vec3) -> Self {
+        Self { meals: vec![], pos, vel: Vec3::ZERO, yaw: 0.0, hp: BASE_HP, stamina: BASE_STAMINA, grounded: true, swimming: false, pace: 0.0, gait: 0.0, swing: None, dodge: 0.0, blocking: false, draw: 0.0, gliding: false, guard: 0.0, invuln: 0.0, dodge_dir: Vec2::ZERO, combo: 0, combo_wait: 0.0, stamina_wait: 0.0, on_piece: false }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Meal { pub item: String, pub left: f32 }
 
-#[derive(Clone, Debug)]
-pub struct Falling { pub prop: Prop, pub yaw: f32, pub angle: f32, speed: f32, pub(crate) rest: f32 }
-#[derive(Clone, Debug)]
-pub struct Drop { pub item: String, pub n: u32, pub pos: Vec3, pub(crate) vel: Vec3, pub(crate) age: f32 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Falling { pub prop: Prop, pub yaw: f32, pub angle: f32, pub speed: f32, pub(crate) rest: f32 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Drop { pub item: String, pub n: u32, pub pos: Vec3, #[serde(skip)] pub(crate) vel: Vec3, #[serde(skip)] pub(crate) age: f32 }
 
 /// Things the presentation layer reacts to with sound, chips and shake.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Event { Chop { at: Vec3 }, WrongTool { tool: String }, TreeLanded { from: Vec3, to: Vec3 }, Hurt(f32), Picked { item: String, n: u32 }, Gathered { at: Vec3 }, Crafted { item: String }, Ate, Full, NoRoom, Built { at: Vec3 }, Dismantled { at: Vec3 }, Collapsed { at: Vec3, n: usize }, Refused(Refusal), OpenChest, OpenCraft, SpawnSet, Slept, NeedsRoof, Died,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event { Chop { at: Vec3 }, WrongTool { tool: String }, TreeLanded { from: Vec3, to: Vec3 }, Hurt(f32), Picked { item: String, n: u32 }, Gathered { at: Vec3 }, Crafted { item: String }, Ate, Full, NoRoom, Built { at: Vec3 }, Dismantled { at: Vec3 }, Collapsed { at: Vec3, n: usize }, Refused(Refusal), OpenChest, OpenCraft, SpawnSet, Slept, /// In bed, but others are still up.
+    LieDown, NeedsRoof, Died,
     /// A creature was hit; the last hit also sends `Killed`.
-    HitCreature { at: Vec3, amount: f32 }, Killed { kind: String, at: Vec3 }, Swung, Shot, Blocked { perfect: bool }, Bell { at: Vec3 }, Stomp { at: Vec3 } }
+    HitCreature { at: Vec3, amount: f32 }, Killed { kind: String, at: Vec3 }, Swung, Shot, Blocked { perfect: bool }, Bell { at: Vec3 }, Stomp { at: Vec3 }, /// Someone joined or left.
+    Arrived(String), Left(String) }
 
 /// Why a piece cannot be placed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal { NoStation(String), NoMaterials, TooFar, Unsupported, Occupied }
 /// The piece in hand, before it is placed.
 #[derive(Clone, Debug)]
@@ -65,18 +75,29 @@ pub struct Ghost { pub pos: Vec3, pub refusal: Option<Refusal>, pub support: f32
 #[derive(Clone, Debug)]
 pub struct BuildMode { pub kind: String, pub yaw: f32, pub ghost: Option<Ghost>, /// The placed piece under the crosshair.
     pub target: Option<u32> }
+impl Default for BuildMode { fn default() -> Self { Self { kind: "floor".into(), yaw: 0.0, ghost: None, target: None } } }
 /// What E would do.
 #[derive(Clone, Debug)]
 pub enum Action { Gather(Prop), Door(u32), Chest(u32), Bed(u32), Station(u32) }
 
+/// What a player asks for besides moving. A mirror sends these to the server instead of doing them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request { Use(usize), Craft(String), Throw(usize), Shift(usize, usize), Stow(usize), CloseChest }
+
 pub struct Sim {
+    /// Set when this is a mirror of a world on a server: requests wait here to be sent, and nothing is decided locally.
+    pub requests: Option<Vec<Request>>,
+    /// Other people playing in this world, and guests who left; see `seats`.
+    pub others: Vec<Seat>, pub absent: Vec<Seat>,
+    /// Nobody plays at this computer: a dedicated server.
+    pub vacant: bool, pub id: u32, pub key: String, pub name: String, pub asleep: bool, pub(crate) next_seat: u32,
     pub terrain: Arc<Terrain>, pub content: Arc<Content>, pub player: Player, pub time: f32,
     pub gone: HashSet<PropId>, pub(crate) regrow: HashMap<PropId, f32>, pub selected: usize, pub damage: HashMap<PropId, f32>, pub falling: Vec<Falling>, pub drops: Vec<Drop>, pub bag: Inventory, pub building: Building, pub build: BuildMode, /// Chest whose contents are on screen.
     pub chest: Option<u32>, pub creatures: Vec<crate::creatures::Creature>, pub rings: Vec<crate::creatures::Ring>, pub arrows: Vec<crate::creatures::Arrow>, pub spawn: Option<Vec3>, pub events: Vec<Event>,
     /// Jump is being held; the client keeps this up to date. Glides when a glider is carried.
     pub glide_held: bool, /// Creatures appear by themselves.
     pub spawning: bool, pub(crate) spawn_wait: f32, pub(crate) next_creature: u32,
-    on_piece: bool, pub(crate) rng: Rng,pub(crate) seed: i32,
+    pub(crate) rng: Rng, pub seed: i32,
 }
 
 pub fn forward(yaw: f32) -> Vec2 { Vec2::new(yaw.sin(), yaw.cos()) }
@@ -87,9 +108,19 @@ impl Sim {
     pub fn new(seed: i32, content: Arc<Content>) -> Self {
         let terrain = Arc::new(Terrain::new(seed, content.clone()));
         let pos = Vec3::new(0.0, terrain.ground_at(0.0, 0.0) as f32, 0.0);
-        let player = Player { meals: vec![], pos, vel: Vec3::ZERO, yaw: 0.0, hp: BASE_HP, stamina: BASE_STAMINA, grounded: true, swimming: false, pace: 0.0, gait: 0.0, swing: None, dodge: 0.0, blocking: false, draw: 0.0, gliding: false, guard: 0.0, invuln: 0.0,dodge_dir: Vec2::ZERO, combo: 0, combo_wait: 0.0, stamina_wait: 0.0 };
-        Self { terrain, content, player, time: 0.0, gone: HashSet::new(), regrow: HashMap::new(), selected: 0, damage: HashMap::new(), falling: vec![], drops: vec![], bag: Inventory::default(), building: Building::default(), build: BuildMode { kind: "floor".into(), yaw: 0.0, ghost: None, target: None }, chest: None, creatures: vec![], rings: vec![], arrows: vec![], spawn: None, events: vec![], glide_held: false, spawning: true, spawn_wait: 0.0, next_creature: 0, on_piece: false, rng: Rng::new(seed + 1), seed }
+        let player = Player::new(pos);
+        Self { requests: None, others: vec![], absent: vec![], vacant: false, id: 0, key: String::new(), name: String::new(), asleep: false, next_seat: 0, terrain, content, player, time: 0.0, gone: HashSet::new(), regrow: HashMap::new(), selected: 0, damage: HashMap::new(), falling: vec![], drops: vec![], bag: Inventory::default(), building: Building::default(), build: BuildMode::default(), chest: None, creatures: vec![], rings: vec![], arrows: vec![], spawn: None, events: vec![], glide_held: false, spawning: true, spawn_wait: 0.0, next_creature: 0, rng: Rng::new(seed + 1), seed }
     }
+
+    /// A picture of someone else's world, kept up to date by the network client.
+    pub fn mirror(seed: i32, content: Arc<Content>, id: u32) -> Self { Self { requests: Some(vec![]), id, spawning: false, ..Self::new(seed, content) } }
+    /// In a mirror, pass the request on and return true.
+    fn ask(&mut self, r: Request) -> bool { self.requests.as_mut().map(|q| q.push(r)).is_some() }
+    pub fn request(&mut self, r: &Request) {
+        match r { Request::Use(i) => self.use_slot(*i), Request::Craft(item) => { self.craft(item); } Request::Throw(i) => self.throw(*i), Request::Shift(from, to) => self.shift(*from, *to), Request::Stow(i) => self.stow(*i), Request::CloseChest => self.close_chest() }
+    }
+    /// In a mirror: what this player's own input leads to, shown before the server answers. Changes nothing but the player.
+    pub fn predict(&mut self, input: Input, dt: f32) { self.stir(&input); self.ready_arms(&input, dt); self.move_player(input, dt); self.swing(input, dt); }
 
     /// Swap in edited content. The seed keeps the land the same; the player and felled trees stay.
     pub fn reload(&mut self, content: Arc<Content>) {
@@ -99,7 +130,7 @@ impl Sim {
         for c in &mut self.creatures { c.attack = None; (c.wind, c.strike) = (0.0, 0.0); }
         self.content = content;
         self.with_ground(|b, c, g| b.reload(c, g));
-        if !self.content.pieces.contains_key(&self.build.kind) { self.build.kind = self.content.pieces.keys().next().cloned().unwrap_or_default(); }
+        for seat in 0..self.others.len() + 1 { self.seated(seat, |s| if !s.content.pieces.contains_key(&s.build.kind) { s.build.kind = s.content.pieces.keys().next().cloned().unwrap_or_default(); }); }
     }
     /// Building calculations need the rules and the height of the land next to the pieces.
     fn with_ground<T>(&mut self, run: impl FnOnce(&mut Building, &Content, &dyn Fn(Vec3) -> f32) -> T) -> T {
@@ -125,8 +156,9 @@ impl Sim {
     pub fn max_stamina(&self) -> f32 { (BASE_STAMINA + self.meal_bonus(|f| f.stamina)).round() }
 
     /// Item in the selected hotbar slot, if it is something you hold.
-    pub fn held(&self) -> Option<&str> {
-        let s = self.bag.slots[self.selected].as_ref()?;
+    pub fn held(&self) -> Option<&str> { self.in_hand(&self.bag, self.selected) }
+    pub fn in_hand<'a>(&self, bag: &'a Inventory, selected: usize) -> Option<&'a str> {
+        let s = bag.slots[selected].as_ref()?;
         (self.content.items.get(&s.item)?.equip.as_deref() == Some("hand")).then_some(s.item.as_str())
     }
     fn weapon(&self) -> Weapon { self.held().and_then(|i| self.content.items[i].weapon).unwrap_or(FISTS) }
@@ -149,6 +181,9 @@ impl Sim {
 
     /// Number keys and clicks: eat food, ring a chime, otherwise take the slot in hand.
     pub fn use_slot(&mut self, i: usize) {
+        let content = self.content.clone();
+        let used = |s: &Self| s.bag.slots.get(i).and_then(|s| s.as_ref()).and_then(|s| content.items.get(&s.item)).is_some_and(|d| d.food.is_some() || d.summons.is_some());
+        if self.ask(Request::Use(i)) { if i < HOTBAR && !used(self) { self.selected = i; } return; }
         if self.summon(i) { return; }
         let food = self.bag.slots.get(i).and_then(|s| s.as_ref()).filter(|s| self.content.items.get(&s.item).is_some_and(|d| d.food.is_some())).map(|s| s.item.clone());
         match food {
@@ -172,7 +207,7 @@ impl Sim {
     }
     pub fn can_craft(&self, item: &str) -> bool { self.content.items.get(item).is_some_and(|d| d.station.as_ref().is_none_or(|s| self.near_station(s)) && d.recipe.as_ref().is_some_and(|r| self.bag.has(r))) }
     pub fn craft(&mut self, item: &str) -> bool {
-        if !self.can_craft(item) { return false; }
+        if !self.can_craft(item) || self.ask(Request::Craft(item.into())) { return false; }
         let done = self.bag.craft(&self.content, item);
         self.events.push(if done { Event::Crafted { item: item.into() } } else { Event::NoRoom });
         done
@@ -212,11 +247,10 @@ impl Sim {
         self.spawn = Some(pos + Vec3::Y * 0.5);
         if (0.27..0.74).contains(&self.day()) { self.events.push(Event::SpawnSet); return; }
         if !self.building.covered(&self.content, pos) { self.events.push(Event::NeedsRoof); return; }
-        self.time += (0.27 - self.day()).rem_euclid(1.0) * DAY;
-        self.player.hp = self.max_hp();
-        self.creatures.retain(|c| self.content.creatures[&c.kind].temper == Temper::Boss);
-        self.events.push(Event::Slept);
+        self.asleep = true;
+        if self.present().len() > 1 { self.events.push(Event::LieDown); }
     }
+    pub(crate) fn skip_night(&mut self) { self.time += (0.27 - self.day()).rem_euclid(1.0) * DAY; self.creatures.retain(|c| self.content.creatures[&c.kind].temper == Temper::Boss); }
 
     /// Slots of the pack, continued by those of the open chest.
     pub fn slot(&self, i: usize) -> Option<&crate::inventory::Stack> {
@@ -225,14 +259,17 @@ impl Sim {
     }
     /// Move, merge or swap between any two of those slots.
     pub fn shift(&mut self, from: usize, to: usize) {
+        if self.ask(Request::Shift(from, to)) { return; }
         let content = self.content.clone();
         let Some(store) = self.chest.and_then(|id| self.building.get_mut(id)).and_then(|p| p.store.as_mut()) else { if from.max(to) < SLOTS { self.bag.shift(&content, from, to); } return };
         self.bag.slots.append(&mut store.slots);
         self.bag.shift(&content, from, to);
         store.slots = self.bag.slots.split_off(SLOTS);
     }
+    pub fn close_chest(&mut self) { if self.chest.take().is_some() { self.ask(Request::CloseChest); } }
     /// Send a whole slot to the other side, chest to pack or back.
     pub fn stow(&mut self, i: usize) {
+        if self.ask(Request::Stow(i)) { return; }
         let content = self.content.clone();
         let Some(store) = self.chest.and_then(|id| self.building.get_mut(id)).and_then(|p| p.store.as_mut()) else { return };
         let (from, to, k) = if i < SLOTS { (&mut self.bag, store, i) } else { (store, &mut self.bag, i - SLOTS) };
@@ -244,7 +281,7 @@ impl Sim {
     /// Is the builder's hammer in hand?
     pub fn is_building(&self) -> bool { self.held().is_some_and(|i| self.content.items[i].builder) }
 
-    fn update_build(&mut self, input: &Input) {
+    pub fn update_build(&mut self, input: &Input) {
         (self.build.ghost, self.build.target) = (None, None);
         let Some((eye, dir)) = input.aim.filter(|_| self.is_building()) else { return };
         let content = self.content.clone();
@@ -321,6 +358,7 @@ impl Sim {
     }
     /// Throw a whole slot on the ground ahead.
     pub fn throw(&mut self, slot: usize) {
+        if self.ask(Request::Throw(slot)) { return; }
         let Some(s) = self.bag.slots.get_mut(slot).and_then(Option::take) else { return };
         let f = flat(forward(self.player.yaw));
         self.drops.push(Drop { item: s.item, n: s.n, pos: self.player.pos + f * 0.6 + Vec3::Y * 1.2, vel: f * 5.0 + Vec3::Y * 2.0, age: -1.0 });
@@ -334,35 +372,35 @@ impl Sim {
         true
     }
 
-    pub fn step(&mut self, input: Input, dt: f32) {
-        self.time += dt;
-        for m in &mut self.player.meals { m.left -= dt; }
-        self.player.meals.retain(|m| m.left > 0.0 && self.content.items.contains_key(&m.item));
-        self.player.hp = (self.player.hp + dt * (0.25 + self.meal_bonus(|f| f.heal) * 0.18)).min(self.max_hp());
+    /// Advance a world with one player.
+    pub fn step(&mut self, input: Input, dt: f32) { self.step_all(&[(self.id, input)], dt); }
+    pub(crate) fn regrow_props(&mut self) {
         let time = self.time;
         let back: Vec<PropId> = self.regrow.iter().filter(|(_, t)| **t < time).map(|(id, _)| *id).collect();
         for id in back { self.regrow.remove(&id); self.gone.remove(&id); }
+    }
+    /// One player's turn.
+    pub fn act(&mut self, input: Input, dt: f32) {
+        self.stir(&input);
+        for m in &mut self.player.meals { m.left -= dt; }
+        self.player.meals.retain(|m| m.left > 0.0 && self.content.items.contains_key(&m.item));
+        self.player.hp = (self.player.hp + dt * (0.25 + self.meal_bonus(|f| f.heal) * 0.18)).min(self.max_hp());
         if input.interact { self.interact(); }
         self.update_build(&input);
         if self.chest.and_then(|id| self.building.get(id)).is_some_and(|c| c.pos.distance(self.player.pos) > 4.0) { self.chest = None; }
         self.ready_arms(&input, dt);
         self.move_player(input, dt);
         self.swing(input, dt);
-        self.update_creatures(dt);
-        self.fly_arrows(dt);
-        self.fall_trees(dt);
-        self.collect(dt);
-        if self.player.hp <= 0.0 { self.wake(); }
     }
     /// Too badly hurt: come to at the bed, or where the journey began.
-    fn wake(&mut self) {
+    pub(crate) fn wake(&mut self) {
         let at = self.spawn.unwrap_or_else(|| Vec3::new(0.0, self.ground(Vec3::ZERO), 0.0));
         let p = &mut self.player;
         (p.pos, p.vel, p.swing, p.dodge, p.hp) = (at, Vec3::ZERO, None, 0.0, BASE_HP);
         p.meals.clear();
         (p.blocking, p.draw, p.guard, p.invuln, p.gliding) = (false, 0.0, 0.0, 0.0, false);
-        self.creatures.retain(|c| c.mood != Mood::Chase && self.content.creatures[&c.kind].temper != Temper::Boss);
-        self.rings.clear();
+        self.asleep = false;
+        self.call_off();
         self.events.push(Event::Died);
     }
 
@@ -407,7 +445,7 @@ impl Sim {
             if self.player.draw > 0.0 || self.spend(weapon.stamina) { self.player.draw = (self.player.draw + dt * 1.25 * weapon.speed).min(1.0); }
         } else {
             let draw = std::mem::take(&mut self.player.draw);
-            if draw > 0.2 && self.bag.remove(&ammo, 1) { self.shoot(draw, weapon.damage, input.aim); }
+            if draw > 0.2 && self.requests.is_none() && self.bag.remove(&ammo, 1) { self.shoot(draw, weapon.damage, input.aim); }
         }
     }
 
@@ -444,7 +482,7 @@ impl Sim {
         // Steep ground cannot be climbed.
         let mut pos = start + flat(v) * dt;
         let (run, rise) = (v.length() * dt, self.ground(pos) - self.ground(start));
-        if !self.on_piece && start.y - self.ground(start) < 0.25 && run > 1e-4 && rise / run > 1.35 { pos = start; }
+        if !self.player.on_piece && start.y - self.ground(start) < 0.25 && run > 1e-4 && rise / run > 1.35 { pos = start; }
         pos.y = start.y + self.player.vel.y * dt;
         for q in self.props_near(pos, 3.0) {
             let (r, away) = (self.content.props[&q.kind].radius * q.scale, pos.xz() - q.pos.xz());
@@ -457,7 +495,7 @@ impl Sim {
         let (floor, ceiling) = self.building.collide(&self.content, &mut pos, RADIUS, HEIGHT);
         if pos.y + HEIGHT > ceiling && self.player.vel.y > 0.0 { pos.y = ceiling - HEIGHT; self.player.vel.y = 0.0; }
         let land = self.ground(pos);
-        self.on_piece = floor > land && pos.y - floor < 0.45;
+        self.player.on_piece = floor > land && pos.y - floor < 0.45;
         let (ground, max_stamina) = (land.max(floor), self.max_stamina());
         let p = &mut self.player;
         // Keep feet on the ground when walking downhill.
@@ -482,7 +520,7 @@ impl Sim {
                 s.done |= hit;
                 self.player.swing = (s.t <= s.len).then_some(s);
                 if self.player.swing.is_none() { self.player.combo_wait = 0.5; }
-                if hit { self.strike(s.combo); }
+                if hit && self.requests.is_none() { self.strike(s.combo); }
             }
             None => {
                 self.player.combo_wait -= dt;
@@ -537,7 +575,7 @@ impl Sim {
         if *taken >= hp { self.damage.remove(&q.id); self.gone.insert(q.id); self.falling.push(Falling { prop: q, yaw, angle: 0.02, speed: 0.15, rest: 0.0 }); }
     }
 
-    fn fall_trees(&mut self, dt: f32) {
+    pub(crate) fn fall_trees(&mut self, dt: f32) {
         let mut landed = Vec::new();
         for f in &mut self.falling {
             if f.rest > 0.0 { f.rest -= dt; continue; }
@@ -558,7 +596,7 @@ impl Sim {
         let len = def.tree.unwrap_or(1.0) * tree.scale;
         let under = |pos: Vec3, width: f32| { let d = pos.xz() - tree.pos.xz(); let along = d.dot(dir); along > 0.8 && along < len && d.perp_dot(dir).abs() < width };
         self.events.push(Event::TreeLanded { from: tree.pos, to: tree.pos + flat(dir) * len });
-        if under(self.player.pos, 0.9) { self.hurt(30.0, tree.pos, false); }
+        for seat in self.present() { if under(self.player_at(seat).pos, 0.9) { self.seated(seat, |s| s.hurt(30.0, tree.pos, false)); } }
         let crushed: Vec<usize> = self.creatures.iter().enumerate().filter(|(_, c)| under(c.pos, 1.0 + self.content.creatures[&c.kind].radius)).map(|(i, _)| i).collect();
         for i in crushed { self.hit_creature(i, 70.0, tree.pos, 1.0); }
         let crushed: Vec<u32> = self.building.near(tree.pos, len + 2.0).filter(|p| under(p.pos, 1.3)).map(|p| p.id).collect();
@@ -574,22 +612,26 @@ impl Sim {
         }
     }
 
-    fn collect(&mut self, dt: f32) {
-        let chest = self.player.pos + Vec3::Y * 0.8;
-        for d in &mut self.drops {
+    /// Things on the ground fall, roll and drift to whoever stands closest.
+    pub(crate) fn collect(&mut self, dt: f32) {
+        let mut drops = std::mem::take(&mut self.drops);
+        for d in &mut drops {
             d.age += dt;
-            let ground = (self.terrain.ground_at(f64::from(d.pos.x), f64::from(d.pos.z)) as f32).max(-0.2).max(self.building.collide(&self.content, &mut d.pos.clone(), 0.05, 0.1).0);
-            let away = d.pos.distance(chest);
-            if d.age > 0.7 && away < 2.6 { d.pos = d.pos.lerp(chest, (dt * 9.0 / away).min(1.0)); }
+            let ground = self.ground(d.pos).max(-0.2).max(self.building.collide(&self.content, &mut d.pos.clone(), 0.05, 0.1).0);
+            let taker = self.nearest(d.pos).map(|seat| (seat, self.player_at(seat).pos + Vec3::Y * 0.8)).filter(|(_, chest)| d.age > 0.7 && d.pos.distance(*chest) < 2.6);
+            if let Some((_, chest)) = taker { d.pos = d.pos.lerp(chest, (dt * 9.0 / d.pos.distance(chest)).min(1.0)); }
             else if d.pos.y > ground + 0.02 || d.vel.y > 0.0 { d.vel.y -= 14.0 * dt; d.pos += d.vel * dt; d.pos.y = d.pos.y.max(ground); }
-            if d.age > 0.7 && d.pos.distance(chest) < 0.6 {
-                let left = self.bag.add(&self.content, &d.item, d.n);
-                if left < d.n { self.events.push(Event::Picked { item: d.item.clone(), n: d.n - left }); }
-                if left > 0 { d.age = -3.0; }
-                d.n = left;
-            }
+            let Some((seat, _)) = taker.filter(|(_, chest)| d.pos.distance(*chest) < 0.6) else { continue };
+            let left = self.seated(seat, |s| {
+                let left = s.bag.add(&s.content, &d.item, d.n);
+                if left < d.n { s.events.push(Event::Picked { item: d.item.clone(), n: d.n - left }); }
+                left
+            });
+            if left > 0 { d.age = -3.0; }
+            d.n = left;
         }
-        self.drops.retain(|d| d.n > 0);
+        drops.retain(|d| d.n > 0);
+        self.drops = drops;
     }
 
     /// Sun elevation driver: 0..1 over a day, 0.5 = noon.

@@ -1,22 +1,26 @@
 //! Openheim native client.
 //!   openheim                 play
+//!   openheim --join ADDRESS   join a server right away
 //!   openheim --new           keep the saved world as world.oldN.json and start over
-//!   openheim --shots DIR     render a scripted playthrough to PNG files (no window); add "combat" for only the creatures
+//!   openheim --shots DIR     render a scripted playthrough to PNG files (no window); add "combat" for only the creatures, "together [ADDRESS]" for several players on a server
 //!   openheim --model ID FILE render one asset from four sides plus a close-up, e.g. prop/boulder, item/axe, piece/wall, body/keeper
 //!   openheim --bench [VIEW]  time 600 off-screen frames at VIEW chunks of distance (default 5)
 mod audio;
 mod character;
 mod creature;
 mod gpu;
+mod menu;
 mod scene;
 mod ui;
 
 use glam::{Vec2, Vec3};
 use gpu::Gpu;
+use menu::{Behind, Choice, Menu};
 use openheim_core::{content::Content, save, sim::*};
+use openheim_net::{files, link::{self, Link, News, State, Why}};
 use scene::{Scene, environment};
 use std::{collections::HashSet, f32::consts::PI, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
-use ui::{Hud, View};
+use ui::{Hud, Online, View};
 use winit::{application::ApplicationHandler, event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{CursorGrabMode, Window, WindowId}};
 
 const SEED: i32 = 20261;
@@ -30,7 +34,7 @@ fn content_dir() -> Result<PathBuf, String> {
     [Some(PathBuf::from("content")), exe, Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../content"))].into_iter().flatten().find(|p| p.join("props.json").exists()).ok_or_else(|| "content directory not found".into())
 }
 /// The user's own data directory.
-fn data_dir() -> Option<PathBuf> {
+pub fn data_dir() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(windows) { var("APPDATA") } else if cfg!(target_os = "macos") { Some(var("HOME")?.join("Library/Application Support")) } else { var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share"))) }
 }
@@ -53,22 +57,78 @@ fn fog(view: i32) -> f32 { 0.021 / view as f32 }
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--shots") => { let dir = Path::new(args.get(1).ok_or("--shots needs a directory")?); if args.get(2).is_some_and(|a| a == "combat") { Headless::new(5)?.fights(dir) } else { Headless::new(5)?.shots(dir) } }
+        Some("--shots") => { let dir = Path::new(args.get(1).ok_or("--shots needs a directory")?); match args.get(2).map(String::as_str) { Some("combat") => Headless::new(5)?.fights(dir), Some("together") => Headless::new(5)?.together(dir, args.get(3).map(String::as_str)), _ => Headless::new(5)?.shots(dir) } }
         Some("--model") => { let (id, file) = args.get(1).zip(args.get(2)).ok_or("--model needs an id and a file")?; Headless::new(1)?.model(id, Path::new(file)) }
         Some("--bench") => { let view = args.get(1).map_or(Ok(5), |v| v.parse()).map_err(|e| format!("--bench: {e}"))?; Headless::new(view)?.bench(args.get(2).is_some_and(|a| a == "fight")); Ok(()) }
-        Some(other) if other != "--new" => Err(format!("unknown option {other}")),
-        new => EventLoop::new().and_then(|l| l.run_app(&mut App { state: None, new: new.is_some() })).map_err(|e| e.to_string()),
+        Some(other) if other != "--new" && other != "--join" => Err(format!("unknown option {other}")),
+        first => {
+            let join = if first == Some("--join") { Some(args.get(1).ok_or("--join needs an address")?.clone()) } else { None };
+            EventLoop::new().and_then(|l| l.run_app(&mut App { state: None, new: first == Some("--new"), join })).map_err(|e| e.to_string())
+        }
     }
 }
 
-struct Game { gpu: Gpu, sim: Sim, scene: Scene, hud: Hud, audio: Option<audio::Audio>, icons_of: u32 }
+struct Game { gpu: Gpu, sim: Sim, scene: Scene, hud: Hud, audio: Option<audio::Audio>, icons_of: u32,
+    /// The connection while playing, or about to play, on a server; what that server sent instead of our own content.
+    link: Option<Link>, fetched: Option<(Arc<Content>, PathBuf)> }
 impl Game {
     fn new(mut gpu: Gpu, view: i32, world: impl FnOnce(Arc<Content>) -> Result<Sim, String>) -> Result<Self, String> {
         let dir = content_dir()?;
         let content = Arc::new(Content::load(&dir)?);
         let sim = world(content.clone())?;
         let scene = Scene::new(&mut gpu, &content, dir, view)?;
-        Ok(Self { gpu, sim, scene, hud: Hud::new(), audio: None, icons_of: 0 })
+        Ok(Self { gpu, sim, scene, hud: Hud::new(), audio: None, icons_of: 0, link: None, fetched: None })
+    }
+    /// Is the world on screen a server's?
+    fn online(&self) -> bool { self.sim.requests.is_some() }
+    fn join(&mut self, address: &str, key: &str, name: &str, password: &str) -> Result<(), String> {
+        let own = files::fingerprint(&content_dir()?)?;
+        self.fetched = None;
+        self.link = Some(Link::new(address, key, name, password, own));
+        Ok(())
+    }
+    /// Take in what the server sent. An error means that playing there is not possible.
+    fn follow(&mut self) -> Result<(), Why> {
+        let Some(mut link) = self.link.take() else { return Ok(()) };
+        while let Some(news) = link.next(&mut self.sim) {
+            let done = match news { News::Content(packed) => self.fetch(&packed, &mut link), News::World(world) => self.enter(&world) };
+            done.map_err(Why::Unreachable)?;
+        }
+        if let State::Refused(why) = &link.state { return Err(why.clone()); }
+        self.link = Some(link);
+        Ok(())
+    }
+    fn fetch(&mut self, packed: &[u8], link: &mut Link) -> Result<(), String> {
+        let under = data_dir().unwrap_or_else(std::env::temp_dir).join("openheim/servers");
+        let dir = files::unpack(packed, &under)?;
+        let content = Arc::new(Content::load(&dir)?);
+        link.content = files::fingerprint(&dir)?;
+        if self.online() { self.scene.adopt(&mut self.gpu, &content)?; self.sim.reload(content.clone()); link.reloaded(&mut self.sim); }
+        self.fetched = Some((content, dir));
+        Ok(())
+    }
+    /// The world as the server describes it, on joining and after every break.
+    fn enter(&mut self, world: &openheim_net::World) -> Result<(), String> {
+        let (content, dir) = match &self.fetched { Some(f) => f.clone(), None => { let dir = content_dir()?; (Arc::new(Content::load(&dir)?), dir) } };
+        let stay = self.online() && self.sim.seed == world.seed;
+        let (kind, yaw) = (self.sim.build.kind.clone(), self.sim.build.yaw);
+        let sim = link::mirror(world, content);
+        if stay { self.sim = sim; if self.sim.content.pieces.contains_key(&kind) { (self.sim.build.kind, self.sim.build.yaw) = (kind, yaw); } Ok(()) } else { self.show(sim, dir) }
+    }
+    /// Turn to another world.
+    fn show(&mut self, sim: Sim, dir: PathBuf) -> Result<(), String> {
+        self.scene = Scene::new(&mut self.gpu, &sim.content, dir, self.scene.view)?;
+        self.sim = sim;
+        self.hud.open = false; self.hud.menu = false;
+        self.icons_of = 0;
+        if self.audio.is_some() { self.audio = Some(audio::Audio::new()); }
+        Ok(())
+    }
+    /// One stretch of play, here or on the server.
+    fn step(&mut self, input: Input, glide: bool, dt: f32) {
+        if let Some(link) = self.link.as_mut().filter(|_| self.sim.requests.is_some()) { link.step(&mut self.sim, input, glide, dt); return; }
+        self.sim.glide_held = glide;
+        self.sim.step(input, dt);
     }
     /// Let the interface and the scene react to what just happened.
     fn react(&mut self, dt: f32) {
@@ -92,11 +152,11 @@ impl Game {
 // ---------------------------------------------------------------- window
 
 struct App { state: Option<Play>, /// Start over instead of loading.
-    new: bool }
-struct Play { file: Option<PathBuf>, saved: Instant, window: Arc<Window>, surface: wgpu::Surface<'static>, game: Game, keys: HashSet<KeyCode>, attack: bool, jump: bool, dodge: bool, interact: bool, grabbed: bool, place: bool, dismantle: bool, block: bool, busy: bool, last: Instant, egui: egui_winit::State, fps: f32 }
+    new: bool, join: Option<String> }
+struct Play { menu: Menu, menu_open: bool, started: bool, file: Option<PathBuf>, saved: Instant, window: Arc<Window>, surface: wgpu::Surface<'static>, game: Game, keys: HashSet<KeyCode>, attack: bool, jump: bool, dodge: bool, interact: bool, grabbed: bool, place: bool, dismantle: bool, block: bool, busy: bool, last: Instant, egui: egui_winit::State, fps: f32 }
 
 impl Play {
-    fn open(events: &ActiveEventLoop, new: bool) -> Result<Self, String> {
+    fn open(events: &ActiveEventLoop, new: bool, join: Option<&str>) -> Result<Self, String> {
         let attributes = Window::default_attributes().with_title("Openheim").with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
         let instance = gpu::instance();
@@ -109,10 +169,42 @@ impl Play {
         let mut game = Game::new(gpu, 7, |c| { let (sim, at) = open_world(c, new)?; file = at; Ok(sim) })?;
         game.audio = Some(audio::Audio::new());
         let egui = egui_winit::State::new(game.hud.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
-        Ok(Self { file, saved: Instant::now(), window, surface, game, egui, keys: HashSet::new(), attack: false, jump: false, dodge: false, interact: false, grabbed: false, place: false, dismantle: false, block: false, busy: false, last: Instant::now(), fps: 60.0 })
+        let menu = Menu::new();
+        game.hud.lang = menu.profile.lang;
+        let mut play = Self { menu, menu_open: true, started: false, file, saved: Instant::now(), window, surface, game, egui, keys: HashSet::new(), attack: false, jump: false, dodge: false, interact: false, grabbed: false, place: false, dismantle: false, block: false, busy: false, last: Instant::now(), fps: 60.0 };
+        if let Some(address) = join { play.choose(Choice::Join { address: address.into(), password: String::new() }, None)?; }
+        Ok(play)
+    }
+    fn behind(&self) -> Behind { if self.game.online() { Behind::Online } else if self.started { Behind::Alone } else { Behind::Title } }
+    fn choose(&mut self, choice: Choice, events: Option<&ActiveEventLoop>) -> Result<(), String> {
+        match choice {
+            Choice::Back => self.menu_open = false,
+            Choice::Alone => { self.go_home()?; self.started = true; self.menu_open = false; }
+            Choice::Join { address, password } => {
+                self.save();
+                self.go_home()?;
+                self.game.join(&address, &self.menu.profile.key, &self.menu.profile.name, &password)?;
+                (self.menu.joining, self.menu_open) = (Some(address), true);
+            }
+            Choice::Cancel => { self.game.link = None; self.menu.joining = None; }
+            Choice::Quit => if let Some(e) = events { e.exit(); },
+        }
+        Ok(())
+    }
+    /// Leave the server, if we are on one, and show our own world again.
+    fn go_home(&mut self) -> Result<(), String> {
+        self.game.link = None;
+        self.menu.joining = None;
+        if !self.game.online() { return Ok(()); }
+        let dir = content_dir()?;
+        let (sim, file) = open_world(Arc::new(Content::load(&dir)?), false)?;
+        self.file = file;
+        self.started = false;
+        self.game.show(sim, dir)
     }
     fn save(&mut self) {
         self.saved = Instant::now();
+        if self.game.online() { return; } // the server keeps that one
         if let Some(Err(e)) = self.file.as_ref().map(|f| save::store(&self.game.sim, f)) { eprintln!("could not save: {e}"); }
     }
     fn grab(&mut self, on: bool) {
@@ -122,20 +214,30 @@ impl Play {
         self.grabbed = on && ok;
         if !on { self.keys.clear(); self.attack = false; self.block = false; }
     }
-    fn frame(&mut self) {
+    fn frame(&mut self, events: &ActiveEventLoop) {
         let dt = self.last.elapsed().as_secs_f32().clamp(1e-4, 0.05);
         self.fps += (1.0 / dt - self.fps) * 0.05;
         self.last = Instant::now();
         let axis = |a, b| f32::from(u8::from(self.keys.contains(&a))) - f32::from(u8::from(self.keys.contains(&b)));
         let input = Input { walk: Vec2::new(axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyW, KeyCode::KeyS)), cam_yaw: self.game.scene.cam_yaw, sprint: self.keys.contains(&KeyCode::ShiftLeft), jump: std::mem::take(&mut self.jump), dodge: std::mem::take(&mut self.dodge), attack: self.attack, block: self.block, interact: std::mem::take(&mut self.interact),
             aim: { let g = &mut self.game; let c = g.scene.camera(&g.sim); Some((c.eye, c.dir)) }, place: std::mem::take(&mut self.place), dismantle: std::mem::take(&mut self.dismantle), free: self.keys.contains(&KeyCode::ShiftLeft) };
+        let was_online = self.game.online();
+        if let Err(why) = self.game.follow() {
+            eprintln!("{}", menu::explain(&why, 1));
+            if let Err(e) = self.go_home() { eprintln!("{e}"); events.exit(); return; }
+            (self.menu.notice, self.menu_open) = (Some(why), true);
+        }
+        if self.game.online() && !was_online { self.menu.joining = None; self.menu_open = false; self.saved = Instant::now(); }
+        if self.menu_open && self.grabbed { self.grab(false); }
         let g = &mut self.game;
-        g.scene.hot_reload(&mut g.gpu, &mut g.sim);
-        g.sim.glide_held = self.keys.contains(&KeyCode::Space);
-        g.sim.step(input, dt);
+        if g.link.is_none() { g.scene.hot_reload(&mut g.gpu, &mut g.sim); }
+        // Behind the menu our own world stands still; a server's goes on without waiting for us.
+        if !self.menu_open { g.step(input, self.keys.contains(&KeyCode::Space), dt); }
+        else if g.online() { g.step(Input { cam_yaw: input.cam_yaw, ..Input::default() }, false, dt); }
+        else if !self.started { g.scene.cam_yaw += dt * 0.03; }
         let slept = g.sim.events.contains(&Event::Slept); // react() uses the events up
         g.react(dt);
-        if slept || self.saved.elapsed().as_secs_f32() > AUTOSAVE { self.save(); }
+        if slept || (self.started && self.saved.elapsed().as_secs_f32() > AUTOSAVE) { self.save(); }
         let g = &mut self.game;
         // Panels that opened or closed by themselves hand the mouse over.
         let busy = g.hud.busy();
@@ -144,9 +246,14 @@ impl Play {
         g.scene.stream(&mut g.gpu, &g.sim);
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 { return; }
-        let view = View { cam_yaw: g.scene.cam_yaw, day: g.sim.day(), playing: self.grabbed, fps: self.fps, cam: g.scene.camera(&g.sim) };
+        let view = View { cam_yaw: g.scene.cam_yaw, day: g.sim.day(), playing: self.grabbed, fps: self.fps, cam: g.scene.camera(&g.sim),
+            online: g.link.as_ref().filter(|_| g.sim.requests.is_some()).map(|l| Online { ping: l.ping, lost: l.state != State::Playing, restarting: l.state == State::Waiting { restarting: true } }) };
         let raw = self.egui.take_egui_input(&self.window);
-        let mut ui = g.hud.run(raw, &mut g.sim, &view);
+        let (behind, mut choice) = (if g.sim.requests.is_some() { Behind::Online } else if self.started { Behind::Alone } else { Behind::Title }, None);
+        let mut ui = if self.menu_open {
+            let ctx = g.hud.ctx.clone();
+            ctx.run_ui(raw, |ui| if let Some(c) = self.menu.draw(ui, &mut g.hud, behind) { choice = Some(c); })
+        } else { g.hud.run(raw, &mut g.sim, &view) };
         // While the mouse steers the camera, egui must not bring the cursor back.
         let platform = std::mem::take(&mut ui.platform_output);
         if !self.grabbed { self.egui.handle_platform_output(&self.window, platform); }
@@ -155,13 +262,14 @@ impl Play {
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
             _ => g.gpu.configure(&self.surface, size.width, size.height, true),
         }
+        if let Some(c) = choice && let Err(e) = self.choose(c, Some(events)) { eprintln!("{e}"); self.menu.notice = Some(Why::Unreachable(e)); }
     }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.state.is_some() { return; }
-        match Play::open(events, self.new) { Ok(p) => self.state = Some(p), Err(e) => { eprintln!("could not start: {e}"); events.exit(); } }
+        match Play::open(events, self.new, self.join.as_deref()) { Ok(p) => self.state = Some(p), Err(e) => { eprintln!("could not start: {e}"); events.exit(); } }
     }
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(p) = &mut self.state else { return };
@@ -170,7 +278,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => p.game.gpu.configure(&p.surface, s.width, s.height, true),
             WindowEvent::Focused(false) => p.grab(false),
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if !p.game.hud.busy() => { let down = state == ElementState::Pressed; if p.grabbed { p.attack = down; p.place = down; } else if down { p.grab(true); } }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if !p.game.hud.busy() && !p.menu_open => { let down = state == ElementState::Pressed; if p.grabbed { p.attack = down; p.place = down; } else if down { p.grab(true); } }
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } if p.grabbed => { p.block = state == ElementState::Pressed; p.dismantle |= p.block; }
             WindowEvent::MouseWheel { delta, .. } if p.grabbed => { let y = match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(d) => d.y as f32 / 40.0 }; if p.game.sim.is_building() && !p.keys.contains(&KeyCode::ControlLeft) { p.game.sim.build.yaw += y.signum() * PI / 8.0; } else { p.game.scene.cam_dist = (p.game.scene.cam_dist - y * 0.5).clamp(2.2, 9.0); } }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -178,6 +286,11 @@ impl ApplicationHandler for App {
                 if event.state == ElementState::Released { p.keys.remove(&key); return; }
                 p.keys.insert(key);
                 if event.repeat { return; }
+                if p.menu_open {
+                    p.keys.clear(); // typing is not walking
+                    if key == KeyCode::Escape { if p.menu.joining.is_some() { p.game.link = None; p.menu.joining = None; } else if p.behind() != Behind::Title { p.menu_open = false; } }
+                    return;
+                }
                 if let Some(slot) = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8].iter().position(|k| *k == key) { p.game.sim.use_slot(slot); }
                 match key {
                     KeyCode::Tab | KeyCode::KeyI => { let open = !p.game.hud.busy(); p.game.hud.close(&mut p.game.sim); p.game.hud.open = open; }
@@ -187,9 +300,9 @@ impl ApplicationHandler for App {
                     KeyCode::KeyE if p.game.hud.busy() => p.game.hud.close(&mut p.game.sim),
                     KeyCode::Escape if p.game.hud.busy() => p.game.hud.close(&mut p.game.sim),
                     KeyCode::KeyE => p.interact = true,
-                    KeyCode::Escape => p.grab(false), KeyCode::Space => p.jump = true, KeyCode::KeyF => p.dodge = true, _ => {} }
+                    KeyCode::Escape => if p.grabbed { p.grab(false) } else { p.save(); p.menu_open = true; }, KeyCode::Space => p.jump = true, KeyCode::KeyF => p.dodge = true, _ => {} }
             }
-            WindowEvent::RedrawRequested => p.frame(),
+            WindowEvent::RedrawRequested => p.frame(events),
             _ => {}
         }
     }
@@ -383,7 +496,7 @@ impl Headless {
         // The Old Toller
         for (name, attack, wind, strike, dying, day, ring) in [("62-boss", 0, 0.0, 0.0, 0.0, 0.4, 0.0), ("62-boss-stomp", 0, 0.92, 0.0, 0.0, 0.4, 0.0), ("62-boss-slam", 0, 0.0, 0.8, 0.0, 0.4, 0.0), ("62-boss-ring", 1, 0.0, 0.5, 0.0, 0.73, 6.5), ("62-boss-dying", 0, 0.0, 0.0, 0.45, 0.4, 0.0)] {
             cast(&mut self.game.sim, &[("toller", 0.0, 9.5, PI - 0.35)]);
-            if ring > 0.0 { self.game.sim.rings.push(openheim_core::creatures::Ring { pos: spot + Vec3::Z * 9.5, r: ring, damage: 26.0, done: false }); }
+            if ring > 0.0 { self.game.sim.rings.push(openheim_core::creatures::Ring { pos: spot + Vec3::Z * 9.5, r: ring, damage: 26.0, hit: vec![] }); }
             if name == "62-boss-slam" { let at = spot + Vec3::Z * 9.5; self.game.sim.events.push(Event::Stomp { at }); }
             self.hold(0.15, |s| { let c = &mut s.creatures[0]; c.attack = Some(attack); (c.wind, c.strike, c.dying, c.hp) = (wind, strike, dying, if attack == 0 && wind == 0.0 { 900.0 } else { 520.0 }); });
             self.pose(0.12, 0.02, 5.4); self.shot(dir, name, day, true)?;
@@ -437,6 +550,82 @@ impl Headless {
         self.game.sim.glide_held = false; self.pose(0.0, 0.22, 5.2);
         Ok(())
     }
+    /// Four players on one server, seen by one of them. Starts a server of its own unless told where to go.
+    fn together(mut self, dir: &Path, address: Option<&str>) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // The first screen
+        for (name, notice, behind) in [("70-menu", None, Behind::Title), ("71-menu-in-game", Some(Why::Unreachable("timeout".into())), Behind::Online)] {
+            self.game.render(0.36, &self.view, SIZE);
+            let mut menu = Menu::new();
+            menu.notice = notice;
+            let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE.0 as f32, SIZE.1 as f32))), ..Default::default() };
+            let ctx = self.game.hud.ctx.clone();
+            let mut out = ctx.run_ui(raw(), |ui| { menu.draw(ui, &mut self.game.hud, behind); });
+            let next = ctx.run_ui(raw(), |ui| { menu.draw(ui, &mut self.game.hud, behind); });
+            out.textures_delta.append(next.textures_delta);
+            self.game.gpu.paint(&ctx, egui::FullOutput { textures_delta: out.textures_delta, ..next }, &self.view, SIZE);
+            write_png(&dir.join(format!("{name}.png")), &self.game.gpu.read(&self.target), SIZE.0, SIZE.1)?;
+        }
+        let content = self.game.sim.content.clone();
+        let print = files::fingerprint(&content_dir()?)?;
+        let ring = Vec3::from(self.game.sim.terrain.ring.map(|v| v as f32));
+        let cast = [("Haru", 0.0, 0.0, vec![("axe", 1)]), ("Mina", -1.7, 3.6, vec![("axe", 1)]), ("Joon", 0.6, 4.6, vec![("bow", 1), ("arrow", 20)]), ("Sol", 2.4, 3.4, vec![("club", 1), ("shield", 1)])];
+        let key = |name: &str| format!("shots-{name}-0123456789");
+        let own;
+        let address = if let Some(a) = address { a } else {
+            let mut world = Sim::new(SEED, content.clone());
+            world.spawning = false;
+            for (name, x, z, items) in &cast {
+                let id = world.join(&key(name), name);
+                let at = ring + Vec3::new(*x, 0.0, *z);
+                let y = world.ground(at);
+                let seat = world.others.last_mut().expect("just joined");
+                seat.player.pos = Vec3::new(at.x, y, at.z);
+                for (item, n) in items { seat.bag.add(&content, item, *n); }
+                world.leave(id);
+            }
+            let hearth = ring + Vec3::new(3.6, 0.0, 6.5);
+            let terrain = world.terrain.clone();
+            let ground = |p: Vec3| terrain.ground_at(f64::from(p.x), f64::from(p.z)) as f32;
+            world.building.place(&content, &ground, "hearth", hearth.with_y(ground(hearth)), 0.4);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+            let mut host = openheim_net::host::Host::open(world, listener, openheim_net::host::Config { name: "Shots".into(), password: String::new(), most: 10, content_dir: content_dir()? })?;
+            own = host.address().to_string();
+            std::thread::spawn(move || loop { host.tick(); std::thread::sleep(Duration::from_secs_f32(openheim_net::TICK)); });
+            &own
+        };
+        let mut guests: Vec<(Sim, Link)> = cast[1..].iter().map(|c| (Sim::new(SEED, content.clone()), Link::new(address, &key(c.0), c.0, "", print))).collect();
+        self.game.join(address, &key("Haru"), "Haru", "")?;
+        let mut last = Instant::now();
+        let mut play = |h: &mut Self, seconds: f32, busy: bool| -> Result<(), String> {
+            let start = Instant::now();
+            while start.elapsed().as_secs_f32() < seconds {
+                std::thread::sleep(Duration::from_millis(8));
+                let dt = last.elapsed().as_secs_f32().clamp(1e-4, 0.05);
+                last = Instant::now();
+                for (i, (sim, link)) in guests.iter_mut().enumerate() {
+                    while let Some(news) = link.next(sim) { if let News::World(w) = news { *sim = link::mirror(&w, content.clone()); } }
+                    let t = start.elapsed().as_secs_f32();
+                    let act = match i { 0 => Input { attack: true, cam_yaw: 2.6, ..Input::default() }, 1 => Input { attack: t % 1.6 < 1.4, cam_yaw: 0.7, aim: Some((sim.player.pos + Vec3::Y * 1.6, Vec3::new(0.6, 0.15, 0.7).normalize())), ..Input::default() }, _ => Input { block: true, cam_yaw: PI + 0.5, ..Input::default() } };
+                    link.step(sim, if busy { act } else { Input::default() }, false, dt);
+                    sim.events.clear();
+                }
+                h.game.follow().map_err(|e| format!("{e:?}"))?;
+                let cam_yaw = h.game.scene.cam_yaw;
+                if h.game.online() { h.game.step(Input { cam_yaw, ..Input::default() }, false, dt); h.game.react(dt); }
+            }
+            Ok(())
+        };
+        play(&mut self, 4.0, false)?;
+        if !self.game.online() { return Err("could not join".into()); }
+        self.load();
+        play(&mut self, 0.6, false)?;
+        self.pose(0.0, 0.2, 4.6);
+        for i in 0..3 { play(&mut self, 0.9, true)?; self.shot(dir, &format!("72-together-{i}"), 0.4, true)?; }
+        self.pose(0.35, 0.12, 3.4); play(&mut self, 1.2, true)?; self.shot(dir, "73-together-night", 0.93, true)?;
+        println!("{} others in sight, {:.0} ms", self.game.sim.others.len(), self.game.link.as_ref().map_or(0.0, |l| l.ping * 1000.0));
+        Ok(())
+    }
     fn run(&mut self, input: Input, seconds: f32) {
         let mut first = input;
         for _ in 0..(seconds / DT).round() as usize { self.step(first); (first.interact, first.jump) = (false, false); }
@@ -449,7 +638,7 @@ impl Headless {
         if hud {
             let g = &mut self.game;
             let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE.0 as f32, SIZE.1 as f32))), ..Default::default() };
-            let view = View { cam_yaw: g.scene.cam_yaw, day, playing: true, fps: 60.0, cam: g.scene.camera(&g.sim) };
+            let view = View { cam_yaw: g.scene.cam_yaw, day, playing: true, fps: 60.0, cam: g.scene.camera(&g.sim), online: g.link.as_ref().map(|l| Online { ping: l.ping, lost: l.state != State::Playing, restarting: l.state == State::Waiting { restarting: true } }) };
             // The first pass only lays things out; textures it created are kept for the second.
             let mut out = g.hud.run(raw(), &mut g.sim, &view);
             let next = g.hud.run(raw(), &mut g.sim, &view);

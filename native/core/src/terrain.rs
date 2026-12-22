@@ -18,7 +18,7 @@ impl Biome {
 /// Stable identity of a generated prop: its chunk and index in that chunk.
 pub type PropId = (i32, i32, u32);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Prop { pub id: PropId, pub kind: String, pub pos: Vec3, pub yaw: f32, pub scale: f32 }
 
 type Heights = [f32; N * N];

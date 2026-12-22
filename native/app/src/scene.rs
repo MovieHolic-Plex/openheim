@@ -1,7 +1,7 @@
 //! Turns the simulation into draw calls: chunk streaming on worker threads, character pose, sky colours.
 use crate::{character::Character, creature::{Herd, MUD}, gpu::{Camera, Env, Frame, Gpu, Look, Mesh, Skin}};
 use glam::{Mat4, Vec2, Vec3, Vec3Swizzles};
-use openheim_core::{content::{Content, stamp}, math::Rng, shape::{Opts, Prim, Shape, Surface, Vertex, trs}, sim::*, terrain::*};
+use openheim_core::{content::{Content, stamp}, inventory::Inventory, math::Rng, shape::{Opts, Prim, Shape, Surface, Vertex, trs}, sim::*, terrain::*};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, Mutex, mpsc}, time::{Instant, SystemTime}};
 
 const GRASS_RANGE: f32 = 120.0;
@@ -23,7 +23,8 @@ pub struct Scene {
     chunks: HashMap<ChunkId, Chunk>, grass: HashMap<ChunkId, (bool, Option<Arc<Mesh>>)>, plants: HashMap<String, (Arc<Mesh>, [Arc<Mesh>; 2])>, pending: HashSet<Job>, jobs: mpsc::Sender<(Arc<Terrain>, Job, Vec<[f32; 4]>)>, built: mpsc::Receiver<Built>,
     /// Rectangles built over in each grass tile, as last requested.
     covered: HashMap<ChunkId, Vec<[f32; 4]>>,
-    models: HashMap<String, Arc<Mesh>>, player: Character, skin: Arc<Skin>, herd: Herd,
+    models: HashMap<String, Arc<Mesh>>, player: Character, /// Everyone else, by seat id.
+    others: HashMap<u32, Character>, skin: Arc<Skin>, herd: Herd,
     /// Bumped when models change, so icons can be redrawn.
     pub revision: u32, chips: Vec<Chip>, rng: Rng, /// How far each door stands open, 0..1.
     doors: HashMap<u32, f32>, shake: f32, dir: PathBuf, stamp: Option<SystemTime>, checked: Instant,
@@ -46,7 +47,7 @@ impl Scene {
                 if outbox.send((job, a, b)).is_err() { return; }
             });
         }
-        let mut s = Self { view, cam_yaw: 0.0, cam_pitch: 0.22, cam_dist: 5.2, chunks: HashMap::new(), grass: HashMap::new(), plants: HashMap::new(), pending: HashSet::new(), jobs, built, covered: HashMap::new(), models: HashMap::new(), player: Character::new(&content.bodies["keeper"])?, skin: gpu.skin(&content.bodies["keeper"].build()), herd: Herd::new(gpu, content), revision: 0, chips: vec![], rng: Rng::new(5), doors: HashMap::new(), shake: 0.0, stamp: stamp(&dir), dir, checked: Instant::now() };
+        let mut s = Self { view, cam_yaw: 0.0, cam_pitch: 0.22, cam_dist: 5.2, chunks: HashMap::new(), grass: HashMap::new(), plants: HashMap::new(), pending: HashSet::new(), jobs, built, covered: HashMap::new(), models: HashMap::new(), player: Character::new(&content.bodies["keeper"])?, others: HashMap::new(), skin: gpu.skin(&content.bodies["keeper"].build()), herd: Herd::new(gpu, content), revision: 0, chips: vec![], rng: Rng::new(5), doors: HashMap::new(), shake: 0.0, stamp: stamp(&dir), dir, checked: Instant::now() };
         s.build_models(gpu, content);
         Ok(s)
     }
@@ -72,10 +73,20 @@ impl Scene {
         let now = stamp(&self.dir);
         if now == self.stamp { return; }
         self.stamp = now;
-        match Content::load(&self.dir).and_then(|c| Character::new(&c.bodies["keeper"]).map(|p| (c, p))) {
-            Ok((c, player)) => { self.player = player; self.skin = gpu.skin(&c.bodies["keeper"].build()); self.herd.reload(gpu, &c); let started = Instant::now(); self.build_models(gpu, &c); sim.reload(Arc::new(c)); println!("content reloaded in {:.1} ms", started.elapsed().as_secs_f32() * 1000.0); }
+        let started = Instant::now();
+        match Content::load(&self.dir).and_then(|c| self.adopt(gpu, &c).map(|()| c)) {
+            Ok(c) => { sim.reload(Arc::new(c)); println!("content reloaded in {:.1} ms", started.elapsed().as_secs_f32() * 1000.0); }
             Err(e) => eprintln!("content not reloaded: {e}"),
         }
+    }
+    /// Show everything with other models.
+    pub fn adopt(&mut self, gpu: &mut Gpu, c: &Content) -> Result<(), String> {
+        self.player = Character::new(&c.bodies["keeper"])?;
+        self.others.clear();
+        self.skin = gpu.skin(&c.bodies["keeper"].build());
+        self.herd.reload(gpu, c);
+        self.build_models(gpu, c);
+        Ok(())
     }
 
     /// Request missing chunks and upload finished ones. Returns how many are still being built.
@@ -149,7 +160,11 @@ impl Scene {
     }
 
     pub fn react(&mut self, sim: &mut Sim, dt: f32) {
-        for e in std::mem::take(&mut sim.events) { match e {
+        let me = sim.player.pos;
+        for e in std::mem::take(&mut sim.events) {
+            // What others do far away does not shake our screen.
+            let (before, felt) = (self.shake, e.place().map_or(1.0, |at| (1.3 - at.distance(me) / 25.0).clamp(0.0, 1.0)));
+            match e {
             Event::Chop { at } => { self.shake = 0.06; self.spray(at, 7, 3.5); }
             Event::TreeLanded { from, to } => { self.shake = 0.35; for i in 1..6 { self.spray(from.lerp(to, i as f32 / 5.0) + Vec3::Y * 0.4, 4, 4.0); } }
             Event::Hurt(_) => { self.shake = 0.3; self.player.hurt(1.0); }
@@ -179,8 +194,17 @@ impl Scene {
             Event::Dismantled { at } => self.spray(at + Vec3::Y * 0.5, 8, 2.6),
             Event::Collapsed { at, n } => { self.shake = 0.3; self.spray(at + Vec3::Y * 0.8, (n * 5).min(40), 4.0); }
             _ => {}
-        } }
+            }
+            if felt < 1.0 { self.shake = before.max(self.shake * felt); }
+        }
         self.player.update(sim, Vec2::new(self.cam_yaw, self.cam_pitch), dt);
+        self.others.retain(|id, _| sim.others.iter().any(|s| s.id == *id));
+        for seat in 1..=sim.others.len() {
+            let id = sim.others[seat - 1].id;
+            if !self.others.contains_key(&id) && let Ok(c) = Character::new(&sim.content.bodies["keeper"]) { self.others.insert(id, c); }
+            let Some(c) = self.others.get_mut(&id) else { continue };
+            sim.seated(seat, |s| c.update(s, Vec2::new(s.player.yaw, 0.1), dt));
+        }
         self.herd.update(sim, dt);
         for p in &sim.building.list { if sim.content.pieces[&p.kind].leaf.is_some() { let d = self.doors.entry(p.id).or_default(); *d += (f32::from(u8::from(p.open)) - *d) * (1.0 - (-dt * 9.0).exp()); } }
         self.shake *= (-dt * 6.0).exp();
@@ -256,7 +280,7 @@ impl Scene {
                 let n = (r.r * 5.0).clamp(18.0, 110.0) as usize;
                 let width = std::f32::consts::TAU * r.r / n as f32;
                 let fade = 1.0 / (1.0 + r.r * 0.03);
-                let hot = Vec3::new(3.4, 1.45, 0.42) * fade * if r.done { 0.45 } else { 1.0 };
+                let hot = Vec3::new(3.4, 1.45, 0.42) * fade * if r.hit.contains(&sim.id) { 0.45 } else { 1.0 };
                 for i in 0..n {
                     let a = i as f32 / n as f32 * std::f32::consts::TAU;
                     let mut at = r.pos + Vec3::new(a.sin(), 0.0, a.cos()) * r.r;
@@ -272,22 +296,35 @@ impl Scene {
         }
     }
 
-    fn draw_held(&self, f: &mut Frame, sim: &Sim) {
+    /// A keeper with cloak, sail, lantern and whatever they carry.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_keeper(&self, f: &mut Frame, sim: &Sim, body: &Character, p: &Player, bag: &Inventory, selected: usize, look: Look, night: f32) {
+        f.body(&self.skin, body.joints.iter().copied(), look);
+        let (chest, open) = body.sail();
+        if open > 0.05 && let Some(m) = self.models.get("piece/sail") { f.draw(m, chest * trs(Vec3::new(0.0, 1.38, -0.05), Vec3::X * (sim.time * 7.0).sin() * 0.03, Vec3::new(open, 0.6 + 0.4 * open, open))); }
+        f.cloth.extend(body.cloak());
+        self.draw_held(f, sim, body, p, bag, selected);
+        // The lantern hangs at the left hip.
+        let (lamp, ahead, left) = (0.1 + night * 0.55, forward(p.yaw) * 0.35, forward(p.yaw + 1.57) * 0.4);
+        f.light(p.pos + Vec3::new(ahead.x + left.x, 1.0, ahead.y + left.y), 11.0, Vec3::new(1.25, 0.82, 0.42) * lamp);
+    }
+
+    fn draw_held(&self, f: &mut Frame, sim: &Sim, body: &Character, p: &Player, bag: &Inventory, selected: usize) {
         let block = |i: &str| sim.content.items.get(i).and_then(|d| d.block);
-        let shield = sim.bag.slots.iter().flatten().filter_map(|s| Some((block(&s.item)?, &s.item))).max_by(|a, b| a.0.total_cmp(&b.0));
-        if let (Some(at), Some((_, item))) = (self.player.shield, shield) && let Some(m) = self.models.get(&format!("item/{item}")) { f.draw(m, at); }
-        let Some(item) = sim.held().filter(|_| !sim.player.gliding && !sim.player.swimming) else { return };
-        let hand = self.player.hand;
+        let shield = bag.slots.iter().flatten().filter_map(|s| Some((block(&s.item)?, &s.item))).max_by(|a, b| a.0.total_cmp(&b.0));
+        if let (Some(at), Some((_, item))) = (body.shield, shield) && let Some(m) = self.models.get(&format!("item/{item}")) { f.draw(m, at); }
+        let Some(item) = sim.in_hand(bag, selected).filter(|_| !p.gliding && !p.swimming) else { return };
+        let hand = body.hand;
         if item != "bow" { if let Some(m) = self.models.get(&format!("item/{item}")) { f.draw(m, hand); } return; }
         if let Some(m) = self.models.get("held/bow") { f.draw(m, hand); }
-        let nock = self.player.nock.unwrap_or(hand.transform_point3(Vec3::new(0.0, 0.0, -0.215)));
+        let nock = body.nock.unwrap_or(hand.transform_point3(Vec3::new(0.0, 0.0, -0.215)));
         if let Some(m) = self.models.get("held/string") {
             for y in [0.7, -0.7] {
                 let tip = hand.transform_point3(Vec3::new(0.0, y, -0.205));
                 f.draw(m, Mat4::from_scale_rotation_translation(Vec3::new(1.0, tip.distance(nock), 1.0), along(tip - nock), nock));
             }
         }
-        if let (Some(_), Some(m)) = (self.player.nock, self.models.get("item/arrow")) {
+        if let (Some(_), Some(m)) = (body.nock, self.models.get("item/arrow")) {
             let to = (hand.transform_point3(Vec3::new(-0.02, 0.03, 0.0)) - nock).normalize_or(Vec3::Z);
             f.draw(m, Mat4::from_rotation_translation(along(to), nock + to * 0.36));
         }
@@ -326,15 +363,13 @@ impl Scene {
         for d in &sim.drops { if let Some(m) = self.models.get(&format!("item/{}", d.item)) { f.draw(m, trs(d.pos + Vec3::Y * (0.14 + (sim.time * 2.5 + d.pos.x).sin() * 0.05), Vec3::Y * (sim.time + d.pos.z), Vec3::splat(0.85))); } }
         for c in &self.chips { if let Some(m) = self.models.get(&c.mesh) { f.draw(m, trs(c.pos, Vec3::new(c.spin, c.spin * 0.7, 0.0), Vec3::splat(c.size * (c.life * 5.0).min(1.0)))); } }
         self.draw_combat(&mut f, sim, cam);
-        f.body(&self.skin, self.player.joints.iter().copied(), Look::default());
-        let (chest, open) = self.player.sail();
-        if open > 0.05 && let Some(m) = self.models.get("piece/sail") { f.draw(m, chest * trs(Vec3::new(0.0, 1.38, -0.05), Vec3::X * (sim.time * 7.0).sin() * 0.03, Vec3::new(open, 0.6 + 0.4 * open, open))); }
-        f.cloth = self.player.cloak();
-        self.draw_held(&mut f, sim);
-        let (p, lamp) = (&sim.player, 0.1 + night * 0.55);
-        // The lantern hangs at the left hip.
-        let (ahead, left) = (forward(p.yaw) * 0.35, forward(p.yaw + 1.57) * 0.4);
-        f.light(p.pos + Vec3::new(ahead.x + left.x, 1.0, ahead.y + left.y), 11.0, Vec3::new(1.25, 0.82, 0.42) * lamp);
+        self.draw_keeper(&mut f, sim, &self.player, &sim.player, &sim.bag, sim.selected, Look::default(), night);
+        for s in &sim.others {
+            let Some(c) = self.others.get(&s.id).filter(|_| s.player.pos.distance(cam.eye) < 140.0) else { continue };
+            // A slight tint of their own tells people apart from afar.
+            let tint = [Vec3::new(1.25, 0.82, 0.72), Vec3::new(0.75, 1.0, 1.3), Vec3::new(0.85, 1.2, 0.75), Vec3::new(1.25, 1.1, 0.65), Vec3::new(1.1, 0.8, 1.2)][s.id as usize % 5];
+            self.draw_keeper(&mut f, sim, c, &s.player, &s.bag, s.selected, Look { tint, ..Look::default() }, night);
+        }
         f
     }
 }

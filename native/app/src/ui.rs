@@ -3,12 +3,12 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, S
 use openheim_core::{content::ItemDef, creatures::Temper, inventory::{HOTBAR, SLOTS}, sim::*};
 use std::{collections::HashMap, f32::consts::{PI, TAU}};
 
-const INK: Color32 = Color32::from_rgb(24, 23, 36);
-const PAPER: Color32 = Color32::from_rgb(251, 234, 208);
-const LAMP: Color32 = Color32::from_rgb(255, 207, 134);
-const CORAL: Color32 = Color32::from_rgb(238, 107, 69);
-const TEAL: Color32 = Color32::from_rgb(84, 199, 192);
-fn dim(c: Color32, a: f32) -> Color32 { c.gamma_multiply(a) }
+pub const INK: Color32 = Color32::from_rgb(24, 23, 36);
+pub const PAPER: Color32 = Color32::from_rgb(251, 234, 208);
+pub const LAMP: Color32 = Color32::from_rgb(255, 207, 134);
+pub const CORAL: Color32 = Color32::from_rgb(238, 107, 69);
+pub const TEAL: Color32 = Color32::from_rgb(84, 199, 192);
+pub fn dim(c: Color32, a: f32) -> Color32 { c.gamma_multiply(a) }
 
 pub struct Hud {
     pub ctx: egui::Context,
@@ -26,7 +26,11 @@ pub struct Hud {
     /// Boss health shown a moment late, so each blow leaves a pale trail.
     boss_trail: f32,
 }
-pub struct View { pub cam_yaw: f32, pub day: f32, pub playing: bool, pub fps: f32, pub cam: crate::gpu::Camera }
+pub struct View { pub cam_yaw: f32, pub day: f32, pub playing: bool, pub fps: f32, pub cam: crate::gpu::Camera, /// Set while playing with others.
+    pub online: Option<Online> }
+/// How the connection is doing.
+#[derive(Clone, Copy)]
+pub struct Online { pub ping: f32, pub lost: bool, pub restarting: bool }
 impl View {
     /// Screen position of a point in the world; None behind the camera.
     fn project(&self, r: Rect, p: glam::Vec3) -> Option<Pos2> {
@@ -61,7 +65,7 @@ impl Hud {
 
     /// Is a panel open that needs the mouse?
     pub fn busy(&self) -> bool { self.open || self.menu }
-    pub fn close(&mut self, sim: &mut Sim) { self.open = false; self.menu = false; sim.chest = None; }
+    pub fn close(&mut self, sim: &mut Sim) { self.open = false; self.menu = false; sim.close_chest(); }
 
     fn refusal(&self, sim: &Sim, r: &Refusal) -> String {
         match r {
@@ -89,10 +93,13 @@ impl Hud {
                 Event::Collapsed { .. } => self.say("받침을 잃고 무너졌다", "It lost its support and fell"),
                 Event::SpawnSet => self.say("이제 이곳에서 깨어난다. 밤에는 잘 수 있다", "You will wake here. Come back at night to sleep"),
                 Event::NeedsRoof => self.say("지붕 아래에서만 잘 수 있다", "You can only sleep under a roof"),
+                Event::LieDown => self.say("모두 누우면 아침이 온다", "Morning comes once everyone is in bed"),
                 Event::Slept => self.say("푹 잤다. 새 아침이다", "You slept well. A new morning"),
                 Event::Died => { self.hurt = 1.0; self.say("쓰러졌다가 정신을 차렸다", "You collapsed, and came to") }
                 Event::OpenChest | Event::OpenCraft => { self.open = true; self.menu = false; continue; }
                 Event::Chop { .. } | Event::Gathered { .. } | Event::Ate | Event::Built { .. } | Event::Dismantled { .. } | Event::Killed { .. } | Event::Swung | Event::Shot | Event::Blocked { .. } | Event::Bell { .. } | Event::Stomp { .. } => continue,
+                Event::Arrived(name) => if self.lang == 0 { format!("{name} 님이 왔다") } else { format!("{name} joined") },
+                Event::Left(name) => if self.lang == 0 { format!("{name} 님이 떠났다") } else { format!("{name} left") },
             };
             self.toast = Some((text, 2.0));
         }
@@ -119,6 +126,7 @@ impl Hud {
         let beat = 0.62 + 0.38 * (sim.time * (4.0 + 3.0 * low)).sin().max(0.0).powi(3);
         let red = (self.hurt * 0.42).max(low * beat * 0.42);
         if red > 0.01 { vignette(ui.painter(), r, dim(Color32::from_rgb(150, 14, 24), red), r.height() * (0.2 + 0.14 * low)); }
+        self.names(ui, sim, view, r);
         self.combat(ui, sim, view, r, dt);
         self.vitals(ui, sim, r);
         self.compass(ui, sim, view, r);
@@ -131,6 +139,23 @@ impl Hud {
     }
 
     // ------------------------------------------------ pieces of the HUD
+
+    /// Who the others are, how many, and whether the line holds.
+    fn names(&self, ui: &Ui, sim: &Sim, view: &View, r: Rect) {
+        for s in &sim.others {
+            let far = s.player.pos.distance(sim.player.pos);
+            let Some(at) = view.project(r, s.player.pos + glam::Vec3::Y * 2.15).filter(|_| far < 70.0) else { continue };
+            self.text(ui, at, Align2::CENTER_CENTER, &s.name, (17.0 - far * 0.08).max(12.0), dim(PAPER, ((70.0 - far) / 20.0).min(1.0)));
+        }
+        let Some(o) = view.online else { return };
+        let n = sim.others.len() + 1;
+        let text = if self.lang == 0 { format!("{n}명 함께 · {:.0} ms", o.ping * 1000.0) } else { format!("{n} playing · {:.0} ms", o.ping * 1000.0) };
+        self.text(ui, r.right_top() + vec2(-24.0, 72.0), Align2::RIGHT_CENTER, &text, 12.0, dim(PAPER, 0.7));
+        if o.lost {
+            let text = if o.restarting { self.say("서버를 새로 고치는 중입니다. 곧 이어집니다", "The server is being updated. You will be back in a moment") } else { self.say("연결이 끊겼습니다. 다시 잇는 중입니다", "Connection lost. Trying again") };
+            self.pill(ui, r.center() - vec2(0.0, 60.0), None, &text, 1.0);
+        }
+    }
 
     /// Damage numbers, health of wounded creatures, the boss and the bow.
     fn combat(&mut self, ui: &Ui, sim: &Sim, view: &View, r: Rect, dt: f32) {
@@ -256,7 +281,7 @@ impl Hud {
         }
         if let Some((text, left)) = &self.toast { self.pill(ui, pos2(r.center().x, r.bottom() - 150.0), None, text, left.min(1.0)); }
         if self.busy() { return; }
-        if !view.playing { self.pill(ui, pos2(r.center().x, r.center().y + 90.0), None, &self.say("클릭해서 시작 · WASD 이동 · Shift 달리기 · F 구르기 · Tab 가방", "Click to play · WASD move · Shift sprint · F dodge · Tab pack"), 1.0); return; }
+        if !view.playing { self.pill(ui, pos2(r.center().x, r.center().y + 90.0), None, &self.say("클릭해서 시작 · WASD 이동 · Shift 달리기 · F 구르기 · Tab 가방 · Esc 메뉴", "Click to play · WASD move · Shift sprint · F dodge · Tab pack · Esc menu"), 1.0); return; }
         ui.painter().circle(r.center(), 2.5, Color32::WHITE, Stroke::new(1.0, Color32::from_black_alpha(140)));
         let piece = |id: u32| sim.building.get(id);
         let label = sim.action().map(|a| match a {
@@ -410,7 +435,7 @@ impl Hud {
     }
 
     fn icon(&self, ui: &Ui, item: &str, at: Rect, alpha: f32) { if let Some(t) = self.icons.get(item) { ui.painter().image(*t, at, full(), Color32::WHITE.gamma_multiply(alpha)); } }
-    fn text(&self, ui: &Ui, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+    pub fn text(&self, ui: &Ui, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
         let a = f32::from(color.a()) / 255.0;
         ui.painter().text(at + vec2(0.0, 1.5), align, text, FontId::proportional(size), Color32::BLACK.gamma_multiply(0.6 * a));
         ui.painter().text(at, align, text, FontId::proportional(size), color);
